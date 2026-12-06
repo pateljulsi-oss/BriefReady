@@ -273,6 +273,7 @@ async def analyze_client_request_stream(
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
+            
             "X-Accel-Buffering": "no",
         },
     )
