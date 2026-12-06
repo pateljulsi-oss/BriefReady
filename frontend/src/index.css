@@ -1,0 +1,43 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    background-color: #F7F0E5;
+    color: #282321;
+  }
+
+  ::selection {
+    background-color: #E8C5B7;
+    color: #282321;
+  }
+}
+
+.draft-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(117, 67, 47, 0.04),
+    rgba(117, 67, 47, 0.04) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+
+.editorial-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.editorial-scroll::-webkit-scrollbar-track {
+  background: rgba(247, 240, 229, 0.6);
+  border-radius: 9999px;
+}
+
+.editorial-scroll::-webkit-scrollbar-thumb {
+  background: rgba(117, 67, 47, 0.28);
+  border-radius: 9999px;
+}
+
+.editorial-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(64, 38, 59, 0.45);
+}

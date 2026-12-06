@@ -1,0 +1,19 @@
+# Secrets & local environment
+.env
+backend/.env
+
+# Python
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+backend/.pytest_cache/
+
+# Node / React
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db

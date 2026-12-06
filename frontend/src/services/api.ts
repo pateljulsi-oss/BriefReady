@@ -1,0 +1,198 @@
+import type { AnalyzeResponse } from '../types/analysis';
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+
+const REQUEST_TIMEOUT_MS = 35000;
+
+export class ApiError extends Error {
+  status: number;
+  isCancelled: boolean;
+  constructor(message: string, status = 500, isCancelled = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isCancelled = isCancelled;
+  }
+}
+
+export async function analyzeRequest(
+  requestText: string,
+  demoMode = false
+): Promise<AnalyzeResponse> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort('timeout'), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request: requestText, demo_mode: demoMode }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = 'Analysis failed. Please check your input and try again.';
+      try {
+        const errorData = (await response.json()) as { detail?: string };
+        if (errorData.detail) detail = errorData.detail;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(detail, response.status);
+    }
+
+    return (await response.json()) as AnalyzeResponse;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(
+        'Analysis timed out after 35 seconds. Your request text has been preserved—please try again.',
+        504
+      );
+    }
+    throw new ApiError(
+      'Cannot reach the BriefReady backend server at http://127.0.0.1:8000. Make sure FastAPI is running in your Backend terminal.',
+      0
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export async function analyzeRequestStream(
+  requestText: string,
+  demoMode: boolean,
+  onProgress: (stage: string, message: string) => void,
+  externalSignal?: AbortSignal
+): Promise<AnalyzeResponse> {
+  const controller = new AbortController();
+  let abortReason: 'timeout' | 'user' | null = null;
+
+  const onExternalAbort = () => {
+    abortReason = 'user';
+    controller.abort();
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new ApiError('Analysis cancelled. Your request text has been preserved.', 0, true);
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timeoutId = window.setTimeout(() => {
+    abortReason = 'timeout';
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  try {
+    onProgress('connecting', 'Sending request to BriefReady backend...');
+    const response = await fetch(`${API_BASE_URL}/analyze/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request: requestText, demo_mode: demoMode }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = 'Analysis failed. Please check your input and try again.';
+      try {
+        const errorData = (await response.json()) as { detail?: string };
+        if (errorData.detail) detail = errorData.detail;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(detail, response.status);
+    }
+
+    if (!response.body) {
+      return await analyzeRequest(requestText, demoMode);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: AnalyzeResponse | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+
+      for (const block of blocks) {
+        const dataLines = block
+          .split('\n')
+          .filter((line) => line.startsWith('data: '))
+          .map((line) => line.slice(6));
+
+        if (dataLines.length === 0) continue;
+
+        const payload = JSON.parse(dataLines.join('\n')) as {
+          type: 'progress' | 'complete' | 'error';
+          stage?: string;
+          message?: string;
+          result?: AnalyzeResponse;
+          status?: number;
+          detail?: string;
+        };
+
+        if (payload.type === 'progress' && payload.message) {
+          onProgress(payload.stage ?? 'working', payload.message);
+        } else if (payload.type === 'error') {
+          throw new ApiError(
+            payload.detail || 'Analysis failed.',
+            payload.status ?? 502
+          );
+        } else if (payload.type === 'complete' && payload.result) {
+          finalResult = payload.result;
+        }
+      }
+    }
+
+    if (!finalResult) {
+      throw new ApiError(
+        'The stream ended before returning verified results. Your input has been preserved—please retry.',
+        502
+      );
+    }
+
+    return finalResult;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      if (abortReason === 'user') {
+        throw new ApiError(
+          'Analysis cancelled. Your request text has been preserved.',
+          0,
+          true
+        );
+      }
+      throw new ApiError(
+        'Analysis timed out after 35 seconds. Your request text has been preserved—please try again.',
+        504
+      );
+    }
+    throw new ApiError(
+      'Cannot reach the BriefReady backend server at http://127.0.0.1:8000. Make sure FastAPI is running in your Backend terminal.',
+      0
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+export async function checkHealth(): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/health`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

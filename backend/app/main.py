@@ -1,0 +1,278 @@
+import asyncio
+from collections import defaultdict
+from contextlib import asynccontextmanager
+import json
+import logging
+import time
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from app.analyzer import (
+    AnalysisProviderError,
+    close_http_client,
+    extract_candidate_items,
+    normalize_request_text,
+)
+from app.brief import build_deliverables_checklist, build_project_brief
+from app.checklist import compute_completeness, detect_missing_decisions
+from app.config import settings
+from app.evidence import verify_and_build_findings
+from app.questions import generate_questions
+from app.schemas import AnalyzeRequest, AnalyzeResponse, StageTimings
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("briefready")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await close_http_client()
+
+
+app = FastAPI(
+    title="BriefReady API",
+    description="Stateless, evidence-linked project requirement clarification API.",
+    version="0.3.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+RATE_LIMIT_MAX = 30
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+_request_timestamps: dict[str, list[float]] = defaultdict(list)
+
+
+def _check_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    recent = [
+        ts
+        for ts in _request_timestamps[client_ip]
+        if now - ts < RATE_LIMIT_WINDOW_SECONDS
+    ]
+    if len(recent) >= RATE_LIMIT_MAX:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please wait a minute before trying again.",
+        )
+    recent.append(now)
+    _request_timestamps[client_ip] = recent
+
+
+def _validate_and_normalize_input(raw_text: str) -> str:
+    if not raw_text or not raw_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Client request cannot be empty. Please paste a project request.",
+        )
+
+    if len(raw_text) > settings.max_request_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Request is too long ({len(raw_text)} characters). "
+                f"Maximum allowed length is {settings.max_request_chars} characters."
+            ),
+        )
+
+    normalized_text = normalize_request_text(raw_text)
+    if len(normalized_text) < 5:
+        raise HTTPException(
+            status_code=400,
+            detail="Request is too short to analyze. Please paste a few words describing the project.",
+        )
+    return normalized_text
+
+
+def _finalize_analysis(
+    raw_text: str,
+    normalized_text: str,
+    extraction,
+    prep_ms: int,
+    total_start: float,
+) -> AnalyzeResponse:
+    rules_start = time.perf_counter()
+    confirmed, unclear, vague_terms, evidence_stats, verification_warnings = (
+        verify_and_build_findings(normalized_text, extraction.items)
+    )
+    missing = detect_missing_decisions(normalized_text, confirmed, unclear)
+    questions = generate_questions(unclear, missing)
+    completeness = compute_completeness(confirmed, unclear, missing, questions)
+    brief_fields = build_project_brief(confirmed, unclear, missing, questions)
+    deliverables = build_deliverables_checklist(confirmed, missing)
+    rules_and_brief_ms = int((time.perf_counter() - rules_start) * 1000)
+
+    total_backend_ms = int((time.perf_counter() - total_start) * 1000)
+    timings = StageTimings(
+        prep_ms=prep_ms,
+        model_api_ms=extraction.model_api_ms,
+        parse_validate_ms=extraction.parse_validate_ms,
+        rules_and_brief_ms=rules_and_brief_ms,
+        total_backend_ms=total_backend_ms,
+        model_used=extraction.model_used,
+        attempts=extraction.attempts,
+    )
+
+    logger.info(
+        "Timing breakdown: total=%dms (prep=%dms, model_api=%dms, parse=%dms, rules_brief=%dms, model=%s, attempts=%d)",
+        total_backend_ms,
+        prep_ms,
+        extraction.model_api_ms,
+        extraction.parse_validate_ms,
+        rules_and_brief_ms,
+        extraction.model_used,
+        extraction.attempts,
+    )
+
+    return AnalyzeResponse(
+        original_request=raw_text,
+        normalized_request=normalized_text,
+        is_demo=extraction.is_demo,
+        mode_label=extraction.mode_label,
+        warnings=extraction.warnings + verification_warnings,
+        confirmed=confirmed,
+        unclear=unclear,
+        missing=missing,
+        vague_terms=vague_terms,
+        questions=questions,
+        brief_fields=brief_fields,
+        deliverables=deliverables,
+        completeness=completeness,
+        evidence_stats=evidence_stats,
+        timings=timings,
+    )
+
+
+@app.get("/health")
+def health_check() -> dict[str, object]:
+    """Verify that the backend server is running without exposing any secrets."""
+    return {
+        "status": "ok",
+        "service": "briefready-backend",
+        "llm_configured": settings.has_api_key,
+        "max_request_chars": settings.max_request_chars,
+    }
+
+
+@app.post("/analyze", response_model=AnalyzeResponse)
+async def analyze_client_request(
+    payload: AnalyzeRequest,
+    request: Request,
+) -> AnalyzeResponse:
+    """Standard JSON endpoint returning verified findings, questions, brief, and stage timings."""
+    client_ip = request.client.host if request.client else "local"
+    _check_rate_limit(client_ip)
+
+    total_start = time.perf_counter()
+    normalized_text = _validate_and_normalize_input(payload.request)
+    prep_ms = int((time.perf_counter() - total_start) * 1000)
+
+    try:
+        extraction = await extract_candidate_items(
+            normalized_text=normalized_text,
+            demo_mode=payload.demo_mode,
+        )
+    except AnalysisProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    return _finalize_analysis(
+        raw_text=payload.request,
+        normalized_text=normalized_text,
+        extraction=extraction,
+        prep_ms=prep_ms,
+        total_start=total_start,
+    )
+
+
+@app.post("/analyze/stream")
+async def analyze_client_request_stream(
+    payload: AnalyzeRequest,
+    request: Request,
+):
+    """Stream real-time stage progress events (SSE) while keeping final results strictly verified."""
+    client_ip = request.client.host if request.client else "local"
+    _check_rate_limit(client_ip)
+
+    total_start = time.perf_counter()
+    normalized_text = _validate_and_normalize_input(payload.request)
+    prep_ms = int((time.perf_counter() - total_start) * 1000)
+
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    def sse_line(event_payload: dict[str, object]) -> str:
+        return f"data: {json.dumps(event_payload)}\n\n"
+
+    async def on_status(stage: str, message: str) -> None:
+        await queue.put(sse_line({"type": "progress", "stage": stage, "message": message}))
+
+    async def worker() -> None:
+        try:
+            await on_status("preparing", "Preparing and normalizing client request...")
+            extraction = await extract_candidate_items(
+                normalized_text=normalized_text,
+                demo_mode=payload.demo_mode,
+                on_status=on_status,
+            )
+            await on_status(
+                "verifying",
+                "Verifying exact quotes, flagging vague words, and building brief...",
+            )
+            result = _finalize_analysis(
+                raw_text=payload.request,
+                normalized_text=normalized_text,
+                extraction=extraction,
+                prep_ms=prep_ms,
+                total_start=total_start,
+            )
+            await queue.put(
+                sse_line({"type": "complete", "result": result.model_dump(mode="json")})
+            )
+        except AnalysisProviderError as exc:
+            await queue.put(
+                sse_line(
+                    {
+                        "type": "error",
+                        "status": exc.status_code,
+                        "detail": exc.message,
+                    }
+                )
+            )
+        except Exception:
+            await queue.put(
+                sse_line(
+                    {
+                        "type": "error",
+                        "status": 500,
+                        "detail": "Unexpected server error while analyzing the request.",
+                    }
+                )
+            )
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(worker())
+
+    async def event_generator():
+        while True:
+            chunk = await queue.get()
+            if chunk is None:
+                break
+            yield chunk
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

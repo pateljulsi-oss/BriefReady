@@ -1,0 +1,139 @@
+export type DecisionCategory =
+  | 'project_type'
+  | 'pages'
+  | 'features'
+  | 'content'
+  | 'design_direction'
+  | 'deadline'
+  | 'responsibilities'
+  | 'definition_of_done';
+
+export type FindingStatus = 'confirmed' | 'unclear' | 'missing';
+
+export type Priority = 'high' | 'medium' | 'low';
+
+export interface EvidenceSpan {
+  quote: string;
+  start: number;
+  end: number;
+  verified: boolean;
+}
+
+export interface Finding {
+  id: string;
+  status: FindingStatus;
+  title: string;
+  description: string;
+  category: DecisionCategory;
+  category_label: string;
+  priority: Priority;
+  evidence: EvidenceSpan | null;
+  reason: string | null;
+  related_question_id: string | null;
+  related_question_text: string | null;
+  downgraded: boolean;
+  user_answer?: string | null;
+  resolved_by_user?: boolean;
+}
+
+export interface VagueTermHit {
+  phrase: string;
+  start: number;
+  end: number;
+  reason: string;
+  clarification_needed: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  reason: string;
+  finding_ids: string[];
+  category: DecisionCategory;
+  priority: Priority;
+  answer: string;
+  resolved: boolean;
+}
+
+export interface BriefField {
+  key: string;
+  label: string;
+  value: string;
+  is_confirmed: boolean;
+  source_finding_ids: string[];
+  asked_in_question_ids: string[];
+  client_hint: string | null;
+  edited_by_user: boolean;
+  answered_by_question_id?: string | null;
+}
+
+export interface DeliverableItem {
+  id: string;
+  text: string;
+  finding_id: string | null;
+  quote: string | null;
+  is_confirmed: boolean;
+  completed: boolean;
+}
+
+export interface CategoryCompleteness {
+  category: DecisionCategory;
+  label: string;
+  resolved: boolean;
+  finding_ids: string[];
+  question_ids: string[];
+}
+
+export interface CompletenessInfo {
+  resolved_count: number;
+  total_count: number;
+  explanation: string;
+  categories: CategoryCompleteness[];
+}
+
+export interface EvidenceStats {
+  total_quotes: number;
+  verified_quotes: number;
+  downgraded_count: number;
+}
+
+export interface StageTimings {
+  prep_ms: number;
+  model_api_ms: number;
+  parse_validate_ms: number;
+  rules_and_brief_ms: number;
+  total_backend_ms: number;
+  model_used: string;
+  attempts: number;
+}
+
+export interface AnalyzeResponse {
+  original_request: string;
+  normalized_request: string;
+  is_demo: boolean;
+  mode_label: string;
+  warnings: string[];
+  confirmed: Finding[];
+  unclear: Finding[];
+  missing: Finding[];
+  vague_terms: VagueTermHit[];
+  questions: ClarificationQuestion[];
+  brief_fields: BriefField[];
+  deliverables: DeliverableItem[];
+  completeness: CompletenessInfo;
+  evidence_stats: EvidenceStats;
+  timings?: StageTimings | null;
+}
+
+export type AppStep = 'paste' | 'review' | 'copy';
+
+export interface SavedDraft {
+  savedAt: string;
+  step: AppStep;
+  reviewTab: 'findings' | 'questions' | 'brief';
+  requestText: string;
+  analysis: AnalyzeResponse;
+  questions: ClarificationQuestion[];
+  briefFields: BriefField[];
+  deliverables: DeliverableItem[];
+}
