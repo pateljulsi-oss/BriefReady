@@ -3,7 +3,7 @@ import type { AnalyzeResponse } from '../types/analysis';
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
-const REQUEST_TIMEOUT_MS = 35000;
+const REQUEST_TIMEOUT_MS = 30000;
 
 export class ApiError extends Error {
   status: number;
@@ -47,7 +47,7 @@ export async function analyzeRequest(
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiError(
-        'Analysis timed out after 35 seconds. Your request text has been preserved—please try again.',
+        'Analysis timed out after 30 seconds. Your request text has been preserved—please try again.',
         504
       );
     }
@@ -172,7 +172,7 @@ export async function analyzeRequestStream(
         );
       }
       throw new ApiError(
-        'Analysis timed out after 35 seconds. Your request text has been preserved—please try again.',
+        'Analysis timed out after 30 seconds. Your request text has been preserved—please try again.',
         504
       );
     }

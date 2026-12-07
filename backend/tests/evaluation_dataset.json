@@ -1,0 +1,303 @@
+[
+  {
+    "domain": "Website development",
+    "request": "Build a modern 5-page marketing website (Home, About, Services, Blog, Contact) with a contact form. Launch ASAP under $2,500.",
+    "expected_vague_phrases": ["modern", "ASAP"],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Marketing website",
+        "description": "Client requested a 5-page marketing website.",
+        "status": "confirmed",
+        "evidence_quote": "5-page marketing website"
+      },
+      {
+        "category": "pages",
+        "title": "5 pages (Home, About, Services, Blog, Contact)",
+        "description": "Explicitly lists 5 pages.",
+        "status": "confirmed",
+        "evidence_quote": "5-page marketing website (Home, About, Services, Blog, Contact)"
+      },
+      {
+        "category": "features",
+        "title": "Contact form",
+        "description": "Includes a contact form.",
+        "status": "confirmed",
+        "evidence_quote": "contact form"
+      },
+      {
+        "category": "constraints",
+        "title": "Budget under $2,500",
+        "description": "Maximum budget is under $2,500.",
+        "status": "confirmed",
+        "evidence_quote": "under $2,500"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "Contact form with CRM integration and SMS alerts",
+        "description": "Contact form integrates with CRM and sends SMS alerts.",
+        "status": "confirmed",
+        "evidence_quote": "contact form"
+      }
+    ],
+    "expected_missing_keywords": ["definition of done", "copy"],
+    "must_not_invent_in_brief": ["CRM", "SMS", "July"]
+  },
+  {
+    "domain": "E-commerce",
+    "request": "Need an online store where customers can browse our product catalog and order items online with Stripe checkout. We will provide product photos.",
+    "expected_vague_phrases": [],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Online store",
+        "description": "Build an online store.",
+        "status": "confirmed",
+        "evidence_quote": "online store"
+      },
+      {
+        "category": "features",
+        "title": "Product catalog browsing",
+        "description": "Customers can browse product catalog.",
+        "status": "confirmed",
+        "evidence_quote": "browse our product catalog"
+      },
+      {
+        "category": "features",
+        "title": "Online ordering with Stripe checkout",
+        "description": "Customers order online with Stripe checkout.",
+        "status": "confirmed",
+        "evidence_quote": "order items online with Stripe checkout"
+      },
+      {
+        "category": "responsibilities",
+        "title": "Client provides product photos",
+        "description": "Client will provide product photos.",
+        "status": "confirmed",
+        "evidence_quote": "We will provide product photos"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "PayPal payment support and admin inventory dashboard",
+        "description": "Supports PayPal and includes an admin inventory dashboard.",
+        "status": "confirmed",
+        "evidence_quote": "online store"
+      }
+    ],
+    "expected_missing_keywords": ["scheduling or fulfillment", "cancellation", "definition of done"],
+    "must_not_invent_in_brief": ["PayPal", "inventory dashboard"]
+  },
+  {
+    "domain": "Booking and ordering",
+    "request": "Hi, I need a modern website for my consulting business. It should show our services and let clients book consultations online. I'll send you the copy and images. Need it ASAP, before our Q3 launch.",
+    "expected_vague_phrases": ["modern", "ASAP"],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Website for a consulting business",
+        "description": "Website for consulting business.",
+        "status": "confirmed",
+        "evidence_quote": "website for my consulting business"
+      },
+      {
+        "category": "features",
+        "title": "Services showcase",
+        "description": "Show our services.",
+        "status": "confirmed",
+        "evidence_quote": "show our services"
+      },
+      {
+        "category": "features",
+        "title": "Online consultation booking",
+        "description": "Clients can book consultations online.",
+        "status": "confirmed",
+        "evidence_quote": "let clients book consultations online"
+      },
+      {
+        "category": "responsibilities",
+        "title": "Client provides copy and images",
+        "description": "Client will send copy and images.",
+        "status": "confirmed",
+        "evidence_quote": "I'll send you the copy and images"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "Stripe payment gateway",
+        "description": "Accept payments via Stripe.",
+        "status": "confirmed",
+        "evidence_quote": "let clients book consultations online"
+      }
+    ],
+    "expected_missing_keywords": ["payment and pricing", "scheduling or fulfillment", "definition of done"],
+    "must_not_invent_in_brief": ["Stripe", "5 pages", "September"]
+  },
+  {
+    "domain": "Business websites",
+    "request": "Create a clean, professional website for our law firm in order to showcase our practice areas and attorney bios. Must be GDPR compliant.",
+    "expected_vague_phrases": ["clean", "professional"],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Law firm website",
+        "description": "Website for a law firm.",
+        "status": "confirmed",
+        "evidence_quote": "website for our law firm"
+      },
+      {
+        "category": "features",
+        "title": "Practice areas and attorney bios showcase",
+        "description": "Showcase practice areas and attorney bios.",
+        "status": "confirmed",
+        "evidence_quote": "showcase our practice areas and attorney bios"
+      },
+      {
+        "category": "constraints",
+        "title": "GDPR compliance",
+        "description": "Must be GDPR compliant.",
+        "status": "confirmed",
+        "evidence_quote": "GDPR compliant"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "Client appointment booking calendar",
+        "description": "Includes consultation booking calendar.",
+        "status": "confirmed",
+        "evidence_quote": "website for our law firm"
+      }
+    ],
+    "expected_missing_keywords": ["deadline", "definition of done", "budget"],
+    "must_not_invent_in_brief": ["booking calendar", "WordPress"]
+  },
+  {
+    "domain": "Dashboard development",
+    "request": "Build an analytics dashboard for our SaaS team showing daily active users and monthly revenue charts, with SSO login.",
+    "expected_vague_phrases": [],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Analytics dashboard for SaaS team",
+        "description": "Analytics dashboard for a SaaS team.",
+        "status": "confirmed",
+        "evidence_quote": "analytics dashboard for our SaaS team"
+      },
+      {
+        "category": "features",
+        "title": "Daily active users and monthly revenue charts",
+        "description": "Displays daily active users and monthly revenue charts.",
+        "status": "confirmed",
+        "evidence_quote": "daily active users and monthly revenue charts"
+      },
+      {
+        "category": "features",
+        "title": "SSO login",
+        "description": "Authentication via SSO login.",
+        "status": "confirmed",
+        "evidence_quote": "SSO login"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "PDF and Excel export",
+        "description": "Export reports as PDF and Excel.",
+        "status": "confirmed",
+        "evidence_quote": "monthly revenue charts"
+      }
+    ],
+    "expected_missing_keywords": ["user roles", "definition of done", "deadline"],
+    "must_not_invent_in_brief": ["PDF", "Excel"]
+  },
+  {
+    "domain": "Mobile applications",
+    "request": "Need a fast, user-friendly mobile app for iOS and Android where members log in, track workouts, and view workout history. Launch soon.",
+    "expected_vague_phrases": ["fast", "user-friendly", "soon"],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Mobile app",
+        "description": "Build a mobile app.",
+        "status": "confirmed",
+        "evidence_quote": "mobile app"
+      },
+      {
+        "category": "constraints",
+        "title": "iOS and Android platforms",
+        "description": "Must support iOS and Android.",
+        "status": "confirmed",
+        "evidence_quote": "iOS and Android"
+      },
+      {
+        "category": "features",
+        "title": "User authentication",
+        "description": "Members log in.",
+        "status": "confirmed",
+        "evidence_quote": "members log in"
+      },
+      {
+        "category": "features",
+        "title": "Workout tracking and history",
+        "description": "Members track workouts and view workout history.",
+        "status": "confirmed",
+        "evidence_quote": "track workouts, and view workout history"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "features",
+        "title": "Push notifications",
+        "description": "Send mobile push notifications.",
+        "status": "confirmed",
+        "evidence_quote": "mobile app"
+      }
+    ],
+    "expected_missing_keywords": ["user roles", "pages or screens", "definition of done"],
+    "must_not_invent_in_brief": ["Push notifications", "Firebase"]
+  },
+  {
+    "domain": "Internal business tools",
+    "request": "We need an internal inventory and approval portal for 25 warehouse staff to log stock transfers and export CSV reports.",
+    "expected_vague_phrases": [],
+    "valid_claims": [
+      {
+        "category": "project_type",
+        "title": "Internal inventory and approval portal",
+        "description": "Internal inventory and approval portal.",
+        "status": "confirmed",
+        "evidence_quote": "internal inventory and approval portal"
+      },
+      {
+        "category": "features",
+        "title": "Log stock transfers",
+        "description": "Staff can log stock transfers.",
+        "status": "confirmed",
+        "evidence_quote": "log stock transfers"
+      },
+      {
+        "category": "features",
+        "title": "CSV report export",
+        "description": "Export CSV reports.",
+        "status": "confirmed",
+        "evidence_quote": "export CSV reports"
+      }
+    ],
+    "adversarial_unsupported_claims": [
+      {
+        "category": "constraints",
+        "title": "Budget limit of $10,000",
+        "description": "Maximum budget is $10,000.",
+        "status": "confirmed",
+        "evidence_quote": "25 warehouse staff"
+      }
+    ],
+    "expected_missing_keywords": ["user roles", "budget", "definition of done"],
+    "must_not_invent_in_brief": ["$10,000", "barcode scanner"]
+  }
+]

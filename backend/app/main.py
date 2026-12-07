@@ -1,5 +1,6 @@
 import asyncio
 from collections import defaultdict
+import contextlib
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -35,7 +36,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="BriefReady API",
     description="Stateless, evidence-linked project requirement clarification API.",
-    version="0.3.0",
+    version="0.3.1",
     lifespan=lifespan,
 )
 
@@ -100,11 +101,15 @@ def _finalize_analysis(
     prep_ms: int,
     total_start: float,
 ) -> AnalyzeResponse:
+    """
+    Verify quotes and compute offsets strictly against `raw_text` (`original_request`),
+    so frontend highlights map 1-to-1 to the unmodified client text.
+    """
     rules_start = time.perf_counter()
     confirmed, unclear, vague_terms, evidence_stats, verification_warnings = (
-        verify_and_build_findings(normalized_text, extraction.items)
+        verify_and_build_findings(raw_text, extraction.items)
     )
-    missing = detect_missing_decisions(normalized_text, confirmed, unclear)
+    missing = detect_missing_decisions(raw_text, confirmed, unclear)
     questions = generate_questions(unclear, missing)
     completeness = compute_completeness(confirmed, unclear, missing, questions)
     brief_fields = build_project_brief(confirmed, unclear, missing, questions)
@@ -180,7 +185,10 @@ async def analyze_client_request(
         extraction = await extract_candidate_items(
             normalized_text=normalized_text,
             demo_mode=payload.demo_mode,
+            is_disconnected=request.is_disconnected,
         )
+    except asyncio.CancelledError as exc:
+        raise HTTPException(status_code=499, detail="Request cancelled by client.") from exc
     except AnalysisProviderError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
@@ -198,7 +206,10 @@ async def analyze_client_request_stream(
     payload: AnalyzeRequest,
     request: Request,
 ):
-    """Stream real-time stage progress events (SSE) while keeping final results strictly verified."""
+    """
+    Stream real-time stage progress events (SSE) while keeping final results strictly verified.
+    Cancels background worker immediately if the client disconnects or cancels.
+    """
     client_ip = request.client.host if request.client else "local"
     _check_rate_limit(client_ip)
 
@@ -221,6 +232,7 @@ async def analyze_client_request_stream(
                 normalized_text=normalized_text,
                 demo_mode=payload.demo_mode,
                 on_status=on_status,
+                is_disconnected=request.is_disconnected,
             )
             await on_status(
                 "verifying",
@@ -236,6 +248,9 @@ async def analyze_client_request_stream(
             await queue.put(
                 sse_line({"type": "complete", "result": result.model_dump(mode="json")})
             )
+        except asyncio.CancelledError:
+            logger.info("SSE worker cancelled after client disconnect.")
+            raise
         except AnalysisProviderError as exc:
             await queue.put(
                 sse_line(
@@ -259,21 +274,33 @@ async def analyze_client_request_stream(
         finally:
             await queue.put(None)
 
-    asyncio.create_task(worker())
+    worker_task = asyncio.create_task(worker())
 
     async def event_generator():
-        while True:
-            chunk = await queue.get()
-            if chunk is None:
-                break
-            yield chunk
+        try:
+            while True:
+                if await request.is_disconnected():
+                    logger.info("SSE client disconnected; stopping stream.")
+                    break
+                try:
+                    chunk = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                if chunk is None:
+                    break
+                yield chunk
+        finally:
+            if not worker_task.done():
+                worker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker_task
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
-            
+            "Content-Encoding": "none",
             "X-Accel-Buffering": "no",
         },
     )

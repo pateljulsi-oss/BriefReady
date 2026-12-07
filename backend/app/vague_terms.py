@@ -100,10 +100,31 @@ VAGUE_TERM_RULES: list[VagueTermRule] = [
     ),
     VagueTermRule(
         pattern=r"\bscalable\b",
-        category="features",
-        title="Scale requirements",
+        category="constraints",
+        title="Scale constraint",
         reason='"scalable" gives no concrete user count, data volume, or traffic target',
         clarification_needed="Ask for expected launch user numbers and near-term growth targets.",
+    ),
+    VagueTermRule(
+        pattern=r"\b(cheap|affordable|budget[-\s]friendly|low[-\s]cost|inexpensive)\b",
+        category="constraints",
+        title="Unspecified budget constraint",
+        reason="Subjective cost term gives no numeric budget range or cap",
+        clarification_needed="Ask for the client's concrete budget range or maximum cap.",
+    ),
+    VagueTermRule(
+        pattern=r"\bhigh[-\s]performance\b",
+        category="constraints",
+        title="Unspecified performance constraint",
+        reason='"high performance" gives no measurable latency, load-time, or concurrency target',
+        clarification_needed="Ask for specific performance targets or expected concurrent usage.",
+    ),
+    VagueTermRule(
+        pattern=r"\bsecure\b",
+        category="constraints",
+        title="Unspecified security constraint",
+        reason='"secure" does not specify authentication, compliance, or data protection rules',
+        clarification_needed="Ask whether specific security or compliance standards (HTTPS, SSO, GDPR, HIPAA) apply.",
     ),
     VagueTermRule(
         pattern=r"\ba few\b",

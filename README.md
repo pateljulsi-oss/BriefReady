@@ -1,58 +1,48 @@
-
 # BriefReady
 
-BriefReady is a web application that turns vague or incomplete client project requests into evidence-based, editable project briefs. It separates **Confirmed** requirements from **Unclear** wording and **Missing** decisions, enforces verbatim quote verification in Python, and generates prioritized clarification questions and deliverables checklists without inventing unstated requirements.
+**Live Web App:** [https://briefready-web.netlify.app/](https://briefready-web.netlify.app/)  
+**GitHub Repository:** [https://github.com/pateljulsi-oss/BriefReady](https://github.com/pateljulsi-oss/BriefReady)  
+**Backend API (Vercel):** `https://brief-ready-six.vercel.app`
+
+BriefReady is an evidence-driven project scope clarification platform for freelancers and small development teams. It turns vague client messages into structured, editable project briefs by separating **Confirmed** requirements from **Unclear** wording and **Missing** decisions—backed word-for-word by the client's original request.
+
+> **Core Principle:** *The system may extract and flag, but it must never decide on the client's behalf.*
 
 ---
 
 ## Problem & Purpose
 
-Freelancers and small development teams frequently receive informal project requests by email or chat that omit scope, pages, workflows, deadlines, and acceptance criteria. General-purpose chatbots often fill those gaps with plausible guesses, creating false expectations before work starts.
+Client project requests sent via chat or email often omit pages, core workflow rules, content ownership, constraints, deadlines, and acceptance criteria. General-purpose AI chatbots often smooth over these gaps with plausible guesses, causing scope misunderstandings before work begins.
 
-BriefReady is built around one core rule: **the system may extract and flag, but it may never decide on the client's behalf.**
-
-- Every **Confirmed** and **Unclear** item must link to a verbatim quote verified against the original text in Python.
-- Unresolved fields in the final brief explicitly print **`To be confirmed`**.
-- Nothing is treated as agreed until the client's words—or a developer-recorded clarification answer—explicitly confirm it.
+BriefReady preserves uncertainty instead of hiding it:
+- Every **Confirmed** and **Unclear** item must pass verbatim substring verification against the unmodified client message.
+- Every Confirmed item must also pass deterministic **claim-support verification** so an existing phrase (such as `"order online"`) cannot justify an unstated claim (such as `"Stripe payment gateway"`).
+- Unresolved fields in the final brief remain explicitly marked **`To be confirmed`**.
 
 ---
 
 ## Key Features
 
-- **Three-Step Editorial Workflow (`Paste` → `Review` → `Copy`):** Structured React workspace with a connected step tracker and sub-navigation (`Findings`, `Questions`, `Brief & checklist`).
-- **Live Gemini AI Extraction + Python Verification:** Uses Google Gemini structured JSON output (`responseSchema`) paired with deterministic Pydantic validation, automatic schema-retry on invalid JSON, and automatic fallback across free-tier Gemini models on `404`/`429`/`503` responses.
-- **Verbatim Quote Verification & Character Offsets:** Checks every extracted quote against the normalized request text, computes exact `[start, end]` character offsets for interactive source-text highlighting, downgrades unverified `Confirmed` items to `Unclear` with a warning, and drops unverified `Unclear` items.
-- **Deterministic Vague-Term Scanner:** Independently flags subjective or ambiguous terms (such as `modern`, `simple`, `clean`, `ASAP`, `soon`, `quickly`, `fast`, `user-friendly`, `professional`, `intuitive`, `a few`) using word-boundary regex rules.
-- **Fixed 8-Category Decision Checklist:** Deterministically identifies **Missing** decisions across `Project type`, `Pages`, `Features`, `Content`, `Design direction`, `Deadline`, `Responsibilities`, and `Definition of done`, plus conditional workflow checks (for example, flagging online booking/ordering without assuming payment rules).
-- **Clarification Questions Workflow:** Generates prioritized (`High`, `Medium`, `Low`) questions from unresolved findings; supports editing, adding, deleting, copying, answering, marking resolved, and reopening questions—automatically syncing approved answers into findings, category completeness, deliverables, and the final brief.
-- **Template-Built Editable Brief & Deliverables Checklist:** Renders a 12-field brief from a fixed Python template (`Project overview`, `Confirmed requirements`, `Confirmed features`, `Pages or screens`, `Deliverables`, `Client responsibilities`, `Developer responsibilities`, `Deadline and constraints`, `Unresolved decisions`, `Definition of done`, `Design direction`, `Content & assets`), tracks deliverables completion progress, and clearly labels `"From client"`, `"Via Q#"`, `"Edited by you"`, and `"To be confirmed"`.
-- **Export & Browser Draft Saving:** Copy brief, questions, or checklist to clipboard; download the brief as `.md` or `.txt`; optionally save/resume a draft locally in browser `localStorage` (`briefready_saved_draft_v1`) with an unsaved-changes confirmation dialog before starting a new request.
-- **Live Progress Streaming & Demo Mode:** Streams real-time analysis stages over Server-Sent Events (`POST /analyze/stream`) with timeout and cancellation support, and includes an explicit **Demo mode** for previewing the built-in sample request without an API key.
+- **Three-Step Editorial Workflow (`Paste` → `Review` → `Copy`):** Structured React + TypeScript interface with a connected progress rail and sub-navigation (`Findings`, `Questions`, `Brief & checklist`).
+- **Gemini AI Extraction + Multi-Layer Python Safeguards:**
+  - Uses Google Gemini (`generateContent` with `responseSchema`) inside randomized per-request `<client_request_{hex}>` delimiters to isolate untrusted user text against prompt injection.
+  - Coordinated `24s` backend budget across fast free-tier Gemini models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-4-hydrogen`) with a `30s` frontend `AbortController` guard and SSE disconnect cancellation.
+  - Never silently falls back to fake data on API failure; explicit **Demo mode** is available separately for testing the built-in sample without an API key.
+- **Verbatim Quote + Semantic Claim-Support Verification:** Computes exact `[start, end]` offsets directly on the raw `original_request` (preserving whitespace and blank lines) and downgrades unsupported, hedged, or prompt-injection items to `Unclear` with visible warnings.
+- **Deterministic Vague-Term Scanner:** Independently detects subjective wording (`modern`, `simple`, `clean`, `ASAP`, `soon`, `quickly`, `fast`, `user-friendly`, `professional`, `cheap`, `secure`, `scalable`, `a few`, etc.).
+- **9-Category Slot-Based Missing-Decision Checklist:** Evaluates independent slots across `Project type`, `Pages`, `Features` (including independent booking/ordering sub-decisions for payment, scheduling/fulfillment, confirmations, and cancellations while ignoring `"in order to"`), `Content` (copy authoring, media specs, delivery date), `Design direction`, `Deadline`, `Constraints` (budget, platform, tech, security, performance), `Responsibilities`, and `Definition of done`.
+- **Clarification Question States (`Awaiting answer` / `Unresolved note` / `Needs clarification` / `Decision confirmed`):** Blocks undecided or ambiguous client replies (`"We haven't decided yet"`, `"ASAP"`, `"ok"`) from prematurely confirming findings or entering the Confirmed brief.
+- **Editable Brief, Synced Deliverables & Export:** Generates a fixed-template project brief (`To be confirmed` for unresolved fields), tracks deliverables completion progress without auto-completing items, exports `.md` and `.txt` files, copies formatted text, and supports local browser draft saving (`localStorage`) with unsaved-changes confirmation.
 
 ---
 
 ## Technology Stack
 
-### Frontend
-- **React 18** & **TypeScript**
-- **Vite** (dev server on port `5173`)
-- **Tailwind CSS 3** & **PostCSS**
-- **lucide-react** (icons)
-
-### Backend
-- **Python** & **FastAPI**
-- **Uvicorn** (ASGI server on port `8000`)
-- **Pydantic v2** & **pydantic-settings**
-- **httpx** (persistent async connection pool for Gemini REST API calls)
-- **python-dotenv**
-
-### AI & Testing
-- **Google Gemini API** (`generateContent` REST endpoint with `responseMimeType: "application/json"` and `responseSchema`)
-- **pytest** (backend test suite)
-
-### Storage & Authentication
-- **Stateless by design:** No database, no migrations, and no user authentication.
-- Optional draft persistence uses browser `localStorage` on the client machine only.
+- **Frontend:** React 18, TypeScript, Vite 5, Tailwind CSS 3, `lucide-react` (hosted on **Netlify**)
+- **Backend:** Python, FastAPI, Pydantic v2, `pydantic-settings`, `httpx`, `python-dotenv`, `uvicorn` (hosted on **Vercel Hobby** with Fluid Compute)
+- **AI:** Google Gemini REST API (`generateContent`, JSON `responseSchema`, `thinkingConfig`)
+- **Testing:** `pytest` (backend + 7-domain evaluation suite), `vitest` (frontend clarification state tests)
+- **Storage & Auth:** Stateless by design (no database, no accounts; optional client-side drafts in `localStorage`)
 
 ---
 
@@ -61,28 +51,32 @@ BriefReady is built around one core rule: **the system may extract and flag, but
 ```text
 briefready/
 ├── .gitignore
+├── LICENSE                    # MIT License
+├── netlify.toml               # Netlify base=frontend, build=npm run build, publish=dist, SPA fallback
 ├── README.md
 ├── backend/
 │   ├── .env.example
 │   ├── requirements.txt
 │   ├── app/
 │   │   ├── __init__.py
-│   │   ├── analyzer.py        # Text normalization, Gemini REST client, model fallbacks, Demo Mode
-│   │   ├── brief.py           # Fixed-template project brief & deliverables checklist builder
-│   │   ├── checklist.py       # 8-category missing-decision detector & completeness calculator
+│   │   ├── analyzer.py        # Gemini REST client, randomized delimiters, budget & model fallback, Demo Mode
+│   │   ├── brief.py           # Fixed-template brief & confirmed-only deliverables builder
+│   │   ├── checklist.py       # Slot-based missing decisions & 9-category completeness calculator
 │   │   ├── config.py          # Pydantic settings loader (reads backend/.env)
-│   │   ├── evidence.py        # Verbatim quote verification, offsets & downgrade rules
-│   │   ├── main.py            # FastAPI app, CORS, rate limit, /health, /analyze, /analyze/stream
-│   │   ├── questions.py       # Deterministic prioritized clarification question generator
-│   │   ├── schemas.py         # Pydantic request, LLM extraction, response & timing schemas
-│   │   └── vague_terms.py     # Word-boundary regex scanner for vague/ambiguous terms
+│   │   ├── evidence.py        # Quote verification, raw offsets, semantic claim-support & downgrade rules
+│   │   ├── main.py            # FastAPI app, CORS, rate limit, /health, /analyze, /analyze/stream (SSE)
+│   │   ├── questions.py       # Prioritized clarification question generator
+│   │   ├── schemas.py         # Pydantic request, extraction, response & timing models
+│   │   └── vague_terms.py     # Deterministic word-boundary vague-term scanner
 │   └── tests/
 │       ├── __init__.py
 │       ├── conftest.py
-│       ├── test_analyzer.py   # API routes, validation, Demo Mode, error/retry & mock LLM tests
-│       ├── test_brief.py      # Brief template & confirmed-only deliverables tests
-│       ├── test_evidence.py   # Quote verification, offset & downgrade rule tests
-│       └── test_questions.py  # Missing checklist, completeness & question priority tests
+│       ├── evaluation_dataset.json     # 7-domain structured evaluation cases + adversarial claims
+│       ├── test_analyzer.py            # API, SSE cancellation, prompt injection & timeout budget tests
+│       ├── test_brief.py               # Brief template & deliverables tests
+│       ├── test_evaluation_domains.py  # Multi-domain extraction, recall, stability & brief tests
+│       ├── test_evidence.py            # Quote matching, raw offsets & claim-support tests
+│       └── test_questions.py           # Slot checklist & independent workflow tests
 └── frontend/
     ├── index.html
     ├── package.json
@@ -91,8 +85,10 @@ briefready/
     ├── tsconfig.json
     ├── tsconfig.node.json
     ├── vite.config.ts
+    ├── public/
+    │   └── favicon.svg
     └── src/
-        ├── App.tsx            # Workflow state, question/brief/deliverables sync & localStorage drafts
+        ├── App.tsx
         ├── index.css
         ├── main.tsx
         ├── vite-env.d.ts
@@ -104,231 +100,124 @@ briefready/
         │   ├── PastePage.tsx
         │   └── ReviewPage.tsx
         ├── services/
-        │   └── api.ts         # REST & SSE streaming client with AbortController timeout
-        └── types/
-            └── analysis.ts
+        │   └── api.ts
+        ├── types/
+        │   └── analysis.ts
+        └── utils/
+            ├── clarification.ts        # Deterministic answer state & brief sync logic
+            └── clarification.test.ts   # Vitest regression tests
 ```
 
 ---
 
-## Prerequisites
+## Local Setup & Running
 
-- **Python** 3.11 or newer
-- **Node.js** (LTS) and **npm**
-- A **Google AI Studio (Gemini) API key** for Live AI analysis (optional if you only want to test **Demo mode**)
+### Prerequisites
+- Python 3.11+
+- Node.js (LTS) & npm
+- A Google AI Studio API key (`GEMINI_API_KEY`) for Live AI mode
 
----
-
-## Installation & Setup
-
-### 1. Clone the repository
-
-```bash
-git clone <your-repository-url>
-cd briefready
-```
-
-### 2. Backend setup
-
-**Windows (PowerShell):**
+### 1. Backend (`backend/`)
 ```powershell
 cd backend
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\activate      # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env
+copy .env.example .env      # macOS/Linux: cp .env.example .env
+# Add GEMINI_API_KEY inside backend/.env
+uvicorn app.main:app --reload --port 8000
 ```
 
-**macOS / Linux:**
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-```
-
-### 3. Frontend setup
-
-Open a second terminal from the repository root (`briefready/`):
-
-```bash
+### 2. Frontend (`frontend/`)
+```powershell
 cd frontend
 npm install
+npm run dev
 ```
+Open `http://localhost:5173`.
 
 ---
 
 ## Environment Variables
 
 ### Backend (`backend/.env`)
-
-Create `backend/.env` from `backend/.env.example`. Never commit `backend/.env` to version control.
-
 ```dotenv
-# Google AI Studio (Gemini) API key.
-# Required for Live AI analysis; leave blank if testing Demo mode only.
 GEMINI_API_KEY=
-
-# Primary Gemini model used for structured JSON extraction
 GEMINI_MODEL=gemini-3.5-flash-lite
-
-# Request limits and per-model timeout (seconds)
 MAX_REQUEST_CHARS=6000
-LLM_TIMEOUT_SECONDS=20
-
-# Comma-separated list of allowed frontend origins
-ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+LLM_TIMEOUT_SECONDS=10
+TOTAL_ANALYSIS_BUDGET_SECONDS=24
+ALLOWED_ORIGINS=https://briefready-web.netlify.app,http://localhost:5173,http://127.0.0.1:5173
 ```
 
-### Frontend (Optional)
-
-By default, `frontend/src/services/api.ts` sends requests to `http://127.0.0.1:8000`. To point to a different backend URL, define `VITE_API_URL` in `frontend/.env`:
-
+### Frontend (`frontend/.env` — optional locally, set in Netlify for production)
 ```dotenv
-VITE_API_URL=http://127.0.0.1:8000
+VITE_API_URL=https://brief-ready-six.vercel.app
 ```
 
 ---
 
-## Running Locally
+## API Endpoints
 
-Run the backend and frontend in two separate terminals.
-
-### Terminal 1: Start the FastAPI Backend
-
-Inside `backend/` with `.venv` activated:
-
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-- Backend API: `http://127.0.0.1:8000`
-- Health check: `http://127.0.0.1:8000/health`
-- Interactive Swagger docs: `http://127.0.0.1:8000/docs`
-
-### Terminal 2: Start the React Frontend
-
-Inside `frontend/`:
-
-```bash
-npm run dev
-```
-
-- Frontend URL: `http://localhost:5173`
+- **`GET /health`** — Returns backend status and `llm_configured` boolean without exposing secrets.
+- **`POST /analyze`** — Validates input (`400`/`413`), runs Gemini extraction (or explicit `demo_mode`), applies Python quote + claim-support verification and deterministic checklist/brief rules, and returns `AnalyzeResponse` with `timings`.
+- **`POST /analyze/stream`** — Streams SSE `progress`, `complete`, and `error` events and cancels background model tasks on client disconnect.
 
 ---
 
-## Database Setup
+## Testing
 
-Not applicable. BriefReady is intentionally **stateless** and uses no database or migration tool. Requests are processed in memory, and optional saved drafts are stored only in the user's browser via `localStorage`.
-
----
-
-## API Documentation
-
-### `GET /health`
-
-Verifies that the backend server is running and reports whether a Gemini API key is configured without exposing the key.
-
-**Example response:**
-```json
-{
-  "status": "ok",
-  "service": "briefready-backend",
-  "llm_configured": true,
-  "max_request_chars": 6000
-}
-```
-
-### `POST /analyze`
-
-Analyzes a client request and returns verified findings, vague terms, missing decisions, prioritized clarification questions, template-built brief fields, deliverables checklist, completeness metrics, and stage timings.
-
-**Request body:**
-```json
-{
-  "request": "Hi, I need a modern website for my consulting business. It should show our services and let clients book consultations online.",
-  "demo_mode": false
-}
-```
-
-**Error status codes:**
-- `400` — Empty or under-5-character request
-- `413` — Request exceeds `MAX_REQUEST_CHARS` (default `6000`)
-- `429` — In-memory IP rate limit exceeded (`30` requests per `60` seconds)
-- `502` / `503` / `504` — Missing `GEMINI_API_KEY`, invalid model output after retry, upstream API error, or timeout
-
-### `POST /analyze/stream`
-
-Accepts the same JSON payload as `POST /analyze` and returns a `text/event-stream` (SSE) stream emitting:
-- `{"type": "progress", "stage": "...", "message": "..."}` during normalization, Gemini extraction, and quote verification
-- `{"type": "complete", "result": { ...AnalyzeResponse }}` upon verification
-- `{"type": "error", "status": 502, "detail": "..."}` if analysis fails
-
----
-
-## Build & Testing
-
-### Backend Tests (`pytest`)
-
-Inside `backend/` with `.venv` activated:
-
-```bash
+### Backend (`pytest`)
+```powershell
+cd backend
 pytest -v
 ```
+Includes unit, integration, SSE cancellation, prompt-injection isolation, and 7-domain evaluation tests (`test_evaluation_domains.py`).
 
-Test modules cover quote verification and downgrade rules (`test_evidence.py`), missing-decision checklist and question priority (`test_questions.py`), fixed-template brief and deliverables generation (`test_brief.py`), and API endpoints, Demo Mode, and mocked LLM error handling (`test_analyzer.py`).
-
-### Frontend Type-Check & Production Build
-
-Inside `frontend/`:
-
-```bash
+### Frontend (`vitest` & production build)
+```powershell
+cd frontend
+npm test
 npm run build
 ```
 
-This runs `tsc -b && vite build` and outputs the production bundle to `frontend/dist/`.
+---
+
+## Known Limitations
+
+- **English-first:** Prompts, vague-term rules, and claim-support synonyms target English requests.
+- **Live AI availability:** Free-tier Gemini models have per-project RPM/RPD limits and occasional `503` capacity spikes; **Demo mode** remains available for offline sample demonstrations.
+- **No cloud persistence:** Browser drafts (`localStorage`) stay on one local browser.
+- **Human review required:** Outputs are drafts (`Draft – review before use`); semantic claim-support rules catch ungrounded specifics deterministically, not arbitrary domain nuances.
 
 ---
 
-## Deployment Notes
+## Team & License
 
-No deployment configuration (such as `Dockerfile`, `render.yaml`, or `vercel.json`) is currently included in this repository. To deploy:
-
-1. Host `frontend/` as a static site (build command: `npm run build`, output directory: `dist`) and set `VITE_API_URL` to your deployed backend URL.
-2. Host `backend/` as a Python ASGI service running `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, with `GEMINI_API_KEY`, `GEMINI_MODEL`, and `ALLOWED_ORIGINS` (set to your deployed frontend origin) configured as server environment variables.
-
----
-
-## Limitations & Scope
-
-- **English-first:** Prompts and deterministic vague-term rules target English project requests.
-- **No multi-user sync:** Browser draft saving (`localStorage`) is local to one browser on one device.
-- **Draft output:** BriefReady flags potential gaps and verifies verbatim quotes, but all outputs are drafts intended for human review before client sign-off.
-
----
-
-## Contributing & License
-
-Contributions, bug reports, and test cases for additional vague-term patterns are welcome via pull requests.
-
-**License:** No `LICENSE` file is currently included in this repository. *(Add a `LICENSE` file—such as MIT—before publishing if you intend for others to reuse the code.)*
+- **Team Contributions:** *(Update with actual member names and verified tasks from your repository history before Round 2 submission.)*
+- **License:** Licensed under the [MIT License](./LICENSE).
 ```
 
 ---
 
-## Summary of Changes & Pre-GitHub Checklist
+# STAGE 4 — FULL VALIDATION
 
-### What Changed in `README.md`
-- Replaced the brief Stage 10 placeholder with full documentation derived strictly from your actual backend (`schemas.py`, `analyzer.py`, `evidence.py`, `vague_terms.py`, `checklist.py`, `questions.py`, `brief.py`, `main.py`, `config.py`, `tests/`) and frontend (`App.tsx`, `PastePage.tsx`, `ReviewPage.tsx`, `CopyPage.tsx`, `api.ts`, `package.json`).
-- Documented both `POST /analyze` and `POST /analyze/stream`, exact environment variable names from `.env.example`, accurate project structure, stateless/localStorage architecture, and build/test commands (`pytest -v`, `npm run build`).
-- Avoided fake badges, unverified metrics, invented deployment configs, or exposed secrets.
+Save all 4 files (`Ctrl + S`), then run the complete validation suite across both Backend and Frontend in PowerShell:
 
-### Verify Before Pushing to GitHub
-1. **Check `.gitignore` is working:** Run `git status` after `git init` and confirm **`backend/.env`**, **`backend/.venv/`**, and **`frontend/node_modules/`** do **not** show up as untracked files.
-2. **Screenshots (optional):** Your repo does not currently contain image files—if you want screenshots rendered inside `README.md`, save screenshots into a `docs/` folder (for example `docs/paste.png`, `docs/review.png`, `docs/brief.png`) and add a **Screenshots** section linking to them.
-3. **Clone URL & License:** Replace `<your-repository-url>` once you create your GitHub repo, and decide whether to add a `LICENSE` file (e.g., MIT) via GitHub's **"Add file → Create new file → LICENSE"** template.
-4. **Re-run checks locally** right before committing:
-   - `cd backend && pytest -v`
-   - `cd frontend && npm run build`
+### 1. Backend full test suite (inside `C:\dev\briefready\backend`, with `(.venv)` active):
+```powershell
+cd C:\dev\briefready\backend
+pytest -v
+```
+
+### 2. Frontend tests, TypeScript check & production build (inside `C:\dev\briefready\frontend`):
+```powershell
+cd C:\dev\briefready\frontend
+npm test
+npx tsc --noEmit
+npm run build
+```
+*(Wait: remember earlier `npx tsc` had an issue when outside `frontend`—running `npm run build` already runs `tsc -b && vite build`, or `.\node_modules\.bin\tsc --noEmit` inside `C:\dev\briefready\frontend` runs TypeScript directly! Let's run `npm test` and `npm run build` cleanly!)*
+
+**Paste the full `pytest -v`, `npm test`, and `npm run build` outputs here.** Once we inspect your actual verified test results, I will complete **STAGE 5 — FINAL JUDGE REVIEW** (plus a practical plan for collecting real user feedback for Round 2)!
+

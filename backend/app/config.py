@@ -8,7 +8,8 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     max_request_chars: int = 6000
-    llm_timeout_seconds: float = 20.0
+    llm_timeout_seconds: float = 10.0
+    total_analysis_budget_seconds: float = 24.0
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     model_config = SettingsConfigDict(

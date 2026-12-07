@@ -10,12 +10,18 @@ import type {
   AnalyzeResponse,
   AppStep,
   BriefField,
-  CategoryCompleteness,
   ClarificationQuestion,
   DeliverableItem,
   Finding,
   SavedDraft,
 } from './types/analysis';
+import {
+  applyQuestionAnswer,
+  computeLiveCompleteness,
+  getQuestionStatus,
+  reopenQuestionState,
+  syncUnresolvedSummaryInBrief,
+} from './utils/clarification';
 
 const DRAFT_STORAGE_KEY = 'briefready_saved_draft_v1';
 
@@ -42,6 +48,7 @@ export default function App() {
   const [unclearFindings, setUnclearFindings] = useState<Finding[]>([]);
   const [missingFindings, setMissingFindings] = useState<Finding[]>([]);
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [briefFields, setBriefFields] = useState<BriefField[]>([]);
   const [deliverables, setDeliverables] = useState<DeliverableItem[]>([]);
 
@@ -66,49 +73,14 @@ export default function App() {
 
   const liveCompleteness = useMemo(() => {
     if (!analysis) {
-      return { categories: [] as CategoryCompleteness[], resolvedCount: 0 };
+      return { categories: [], resolvedCount: 0 };
     }
-
-    const categories: CategoryCompleteness[] = analysis.completeness.categories.map(
-      (cat) => {
-        const catConfirmed = analysis.confirmed.filter(
-          (f) => f.category === cat.category
-        );
-        const catUnclear = unclearFindings.filter(
-          (f) => f.category === cat.category
-        );
-        const catMissing = missingFindings.filter(
-          (f) => f.category === cat.category
-        );
-        const catQuestions = questions.filter((q) => q.category === cat.category);
-
-        const allUnclearResolved = catUnclear.every((f) => f.resolved_by_user);
-        const allMissingResolved = catMissing.every((f) => f.resolved_by_user);
-        const allQuestionsResolved = catQuestions.every((q) => q.resolved);
-        const hasAnySettled =
-          catConfirmed.length > 0 ||
-          catUnclear.some((f) => f.resolved_by_user) ||
-          catMissing.some((f) => f.resolved_by_user) ||
-          catQuestions.some((q) => q.resolved);
-
-        const resolved =
-          hasAnySettled &&
-          allUnclearResolved &&
-          allMissingResolved &&
-          allQuestionsResolved;
-
-        return {
-          ...cat,
-          resolved,
-          question_ids: catQuestions.map((q) => q.id),
-        };
-      }
+    return computeLiveCompleteness(
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions
     );
-
-    return {
-      categories,
-      resolvedCount: categories.filter((c) => c.resolved).length,
-    };
   }, [analysis, unclearFindings, missingFindings, questions]);
 
   const applyNewAnalysis = (result: AnalyzeResponse) => {
@@ -116,6 +88,7 @@ export default function App() {
     setUnclearFindings(result.unclear);
     setMissingFindings(result.missing);
     setQuestions(result.questions);
+    setAnswerDrafts({});
     setBriefFields(result.brief_fields);
     setDeliverables(result.deliverables);
     setHasUnsavedChanges(false);
@@ -193,190 +166,76 @@ export default function App() {
     handleAnalyze(true, textToUse);
   };
 
-  const syncUnresolvedSummaryInBrief = (
-    fields: BriefField[],
-    nextQuestions: ClarificationQuestion[],
-    nextUnclear: Finding[],
-    nextMissing: Finding[]
-  ): BriefField[] => {
-    if (!analysis) return fields;
-    const unresolvedLabels = analysis.completeness.categories
-      .filter((cat) => {
-        const hasC = analysis.confirmed.some((f) => f.category === cat.category);
-        const openU = nextUnclear.some(
-          (f) => f.category === cat.category && !f.resolved_by_user
-        );
-        const openM = nextMissing.some(
-          (f) => f.category === cat.category && !f.resolved_by_user
-        );
-        const openQ = nextQuestions.some(
-          (q) => q.category === cat.category && !q.resolved
-        );
-        const settled =
-          hasC ||
-          nextUnclear.some((f) => f.category === cat.category && f.resolved_by_user) ||
-          nextMissing.some((f) => f.category === cat.category && f.resolved_by_user);
-        return !settled || openU || openM || openQ;
-      })
-      .map((cat) => cat.label);
-
-    const openQCount = nextQuestions.filter((q) => !q.resolved).length;
-
-    return fields.map((f) =>
-      f.key === 'unresolved_decisions' && !f.edited_by_user
-        ? {
-            ...f,
-            value:
-              unresolvedLabels.length > 0
-                ? unresolvedLabels.join(', ')
-                : 'None — all 8 decision categories resolved',
-            is_confirmed: unresolvedLabels.length === 0,
-            client_hint:
-              openQCount > 0 ? `${openQCount} open clarification question(s)` : null,
-          }
-        : f
-    );
+  const handleChangeAnswerDraft = (questionId: string, value: string) => {
+    setAnswerDrafts((prev) => ({ ...prev, [questionId]: value }));
   };
 
-  const handleResolveQuestion = (questionId: string, answerText: string) => {
-    const trimmed = answerText.trim();
-    if (!trimmed) return;
-
-    const targetQuestion = questions.find((q) => q.id === questionId);
-    if (!targetQuestion) return;
-
-    const nextQuestions = questions.map((q) =>
-      q.id === questionId ? { ...q, answer: trimmed, resolved: true } : q
-    );
-    const nextUnclear = unclearFindings.map((f) =>
-      targetQuestion.finding_ids.includes(f.id)
-        ? { ...f, user_answer: trimmed, resolved_by_user: true }
-        : f
-    );
-    const nextMissing = missingFindings.map((f) =>
-      targetQuestion.finding_ids.includes(f.id)
-        ? { ...f, user_answer: trimmed, resolved_by_user: true }
-        : f
-    );
-
-    const nextBrief = briefFields.map((field) => {
-      if (field.edited_by_user) return field;
-      if (field.key === 'unresolved_decisions') return field;
-      if (!field.asked_in_question_ids.includes(questionId)) return field;
-
-      if (
-        field.key === 'developer_responsibilities' &&
-        !trimmed.toLowerCase().includes('developer') &&
-        !trimmed.toLowerCase().includes('agency')
-      ) {
-        return field;
-      }
-
-      const wasUnresolved =
-        field.value === 'To be confirmed' || field.answered_by_question_id === questionId;
-
-      return {
-        ...field,
-        value: wasUnresolved ? trimmed : `${field.value}; ${questionId}: ${trimmed}`,
-        is_confirmed: true,
-        answered_by_question_id: questionId,
-      };
-    });
-
-    const syncedBrief = syncUnresolvedSummaryInBrief(
-      nextBrief,
-      nextQuestions,
-      nextUnclear,
-      nextMissing
+  const handleSubmitQuestionAnswer = (
+    questionId: string,
+    answerText: string,
+    intent: 'note' | 'confirm'
+  ) => {
+    if (!analysis) return;
+    const synced = applyQuestionAnswer(
+      {
+        analysis,
+        unclearFindings,
+        missingFindings,
+        questions,
+        briefFields,
+        deliverables,
+      },
+      questionId,
+      answerText,
+      intent
     );
 
-    const nextDeliverables = deliverables.map((d) =>
-      !d.is_confirmed &&
-      d.finding_id &&
-      targetQuestion.finding_ids.includes(d.finding_id)
-        ? {
-            ...d,
-            is_confirmed: true,
-            text: `${d.text}: ${trimmed}`,
-            completed: false,
-          }
-        : d
-    );
-
-    setQuestions(nextQuestions);
-    setUnclearFindings(nextUnclear);
-    setMissingFindings(nextMissing);
-    setBriefFields(syncedBrief);
-    setDeliverables(nextDeliverables);
+    setUnclearFindings(synced.unclearFindings);
+    setMissingFindings(synced.missingFindings);
+    setQuestions(synced.questions);
+    setBriefFields(synced.briefFields);
+    setDeliverables(synced.deliverables);
     setHasUnsavedChanges(true);
   };
 
   const handleReopenQuestion = (questionId: string) => {
-    const targetQuestion = questions.find((q) => q.id === questionId);
-    if (!targetQuestion) return;
-
-    const nextQuestions = questions.map((q) =>
-      q.id === questionId ? { ...q, resolved: false } : q
+    if (!analysis) return;
+    const target = questions.find((q) => q.id === questionId);
+    if (target) {
+      setAnswerDrafts((prev) => ({ ...prev, [questionId]: target.answer }));
+    }
+    const synced = reopenQuestionState(
+      {
+        analysis,
+        unclearFindings,
+        missingFindings,
+        questions,
+        briefFields,
+        deliverables,
+      },
+      questionId
     );
-    const nextUnclear = unclearFindings.map((f) =>
-      targetQuestion.finding_ids.includes(f.id)
-        ? { ...f, resolved_by_user: false }
-        : f
-    );
-    const nextMissing = missingFindings.map((f) =>
-      targetQuestion.finding_ids.includes(f.id)
-        ? { ...f, resolved_by_user: false }
-        : f
-    );
-
-    const originalBriefMap = new Map(
-      (analysis?.brief_fields ?? []).map((f) => [f.key, f])
-    );
-
-    const nextBrief = briefFields.map((field) => {
-      if (field.edited_by_user) return field;
-      if (field.answered_by_question_id === questionId) {
-        const orig = originalBriefMap.get(field.key);
-        return orig ? { ...orig, answered_by_question_id: null } : field;
-      }
-      return field;
-    });
-
-    const syncedBrief = syncUnresolvedSummaryInBrief(
-      nextBrief,
-      nextQuestions,
-      nextUnclear,
-      nextMissing
-    );
-
-    const originalDelivMap = new Map(
-      (analysis?.deliverables ?? []).map((d) => [d.id, d])
-    );
-    const nextDeliverables = deliverables.map((d) => {
-      if (
-        d.finding_id &&
-        targetQuestion.finding_ids.includes(d.finding_id) &&
-        originalDelivMap.get(d.id)?.is_confirmed === false
-      ) {
-        const orig = originalDelivMap.get(d.id)!;
-        return { ...orig };
-      }
-      return d;
-    });
-
-    setQuestions(nextQuestions);
-    setUnclearFindings(nextUnclear);
-    setMissingFindings(nextMissing);
-    setBriefFields(syncedBrief);
-    setDeliverables(nextDeliverables);
+    setUnclearFindings(synced.unclearFindings);
+    setMissingFindings(synced.missingFindings);
+    setQuestions(synced.questions);
+    setBriefFields(synced.briefFields);
+    setDeliverables(synced.deliverables);
     setHasUnsavedChanges(true);
   };
 
   const handleUpdateQuestions = (next: ClarificationQuestion[]) => {
     setQuestions(next);
-    setBriefFields((prev) =>
-      syncUnresolvedSummaryInBrief(prev, next, unclearFindings, missingFindings)
-    );
+    if (analysis) {
+      setBriefFields((prev) =>
+        syncUnresolvedSummaryInBrief(
+          analysis,
+          prev,
+          next,
+          unclearFindings,
+          missingFindings
+        )
+      );
+    }
     setHasUnsavedChanges(true);
   };
 
@@ -439,6 +298,7 @@ export default function App() {
     setUnclearFindings(draft.analysis.unclear);
     setMissingFindings(draft.analysis.missing);
     setQuestions(draft.questions);
+    setAnswerDrafts({});
     setBriefFields(draft.briefFields);
     setDeliverables(draft.deliverables);
     setReviewTab(draft.reviewTab);
@@ -462,6 +322,7 @@ export default function App() {
     setUnclearFindings([]);
     setMissingFindings([]);
     setQuestions([]);
+    setAnswerDrafts({});
     setBriefFields([]);
     setDeliverables([]);
     setRequestText('');
@@ -498,7 +359,9 @@ export default function App() {
     }
   };
 
-  const openQuestions = questions.filter((q) => !q.resolved);
+  const openQuestions = questions.filter(
+    (q) => getQuestionStatus(q) !== 'decision_confirmed'
+  );
   const highPriorityOpenCount = openQuestions.filter((q) => q.priority === 'high').length;
 
   return (
@@ -564,10 +427,12 @@ export default function App() {
           missingFindings={missingFindings}
           activeMode={reviewTab === 'questions' ? 'questions' : 'findings'}
           questions={questions}
+          answerDrafts={answerDrafts}
           liveCategories={liveCompleteness.categories}
           liveResolvedCount={liveCompleteness.resolvedCount}
+          onChangeAnswerDraft={handleChangeAnswerDraft}
           onUpdateQuestions={handleUpdateQuestions}
-          onResolveQuestion={handleResolveQuestion}
+          onSubmitQuestionAnswer={handleSubmitQuestionAnswer}
           onReopenQuestion={handleReopenQuestion}
           onGoToQuestions={() => handleSelectSubTab('questions')}
           onGoToCopy={() => handleSelectSubTab('brief')}

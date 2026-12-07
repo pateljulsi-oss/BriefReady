@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bookmark,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -18,9 +19,14 @@ import type {
   AnalyzeResponse,
   CategoryCompleteness,
   ClarificationQuestion,
+  ClarificationStatus,
   Finding,
   Priority,
 } from '../types/analysis';
+import {
+  classifyClarificationAnswer,
+  getQuestionStatus,
+} from '../utils/clarification';
 
 type FindingFilter = 'all' | 'confirmed' | 'unclear' | 'missing';
 type QuestionFilter = 'all' | 'open' | 'resolved';
@@ -31,10 +37,16 @@ interface ReviewPageProps {
   missingFindings: Finding[];
   activeMode: 'findings' | 'questions';
   questions: ClarificationQuestion[];
+  answerDrafts: Record<string, string>;
   liveCategories: CategoryCompleteness[];
   liveResolvedCount: number;
+  onChangeAnswerDraft: (questionId: string, value: string) => void;
   onUpdateQuestions: (next: ClarificationQuestion[]) => void;
-  onResolveQuestion: (questionId: string, answerText: string) => void;
+  onSubmitQuestionAnswer: (
+    questionId: string,
+    answerText: string,
+    intent: 'note' | 'confirm'
+  ) => void;
   onReopenQuestion: (questionId: string) => void;
   onGoToQuestions: () => void;
   onGoToCopy: () => void;
@@ -111,16 +123,45 @@ function PriorityBadge({ priority }: { priority: Priority }) {
   );
 }
 
+function QuestionStatusBadge({ status }: { status: ClarificationStatus }) {
+  const config: Record<ClarificationStatus, { label: string; style: string }> = {
+    awaiting_answer: {
+      label: 'Awaiting answer',
+      style: 'bg-parchment text-terracotta border-terracotta/35',
+    },
+    answer_received_unresolved: {
+      label: 'Unresolved note',
+      style: 'bg-muted-rose/40 text-umber border-umber/35',
+    },
+    needs_clarification: {
+      label: 'Needs clarification',
+      style: 'bg-muted-rose/55 text-terracotta border-terracotta/45',
+    },
+    decision_confirmed: {
+      label: 'Confirmed',
+      style: 'bg-plum text-cream border-plum',
+    },
+  };
+  const { label, style } = config[status];
+  return (
+    <span className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded border ${style}`}>
+      {label}
+    </span>
+  );
+}
+
 export default function ReviewPage({
   analysis,
   unclearFindings,
   missingFindings,
   activeMode,
   questions,
+  answerDrafts,
   liveCategories,
   liveResolvedCount,
+  onChangeAnswerDraft,
   onUpdateQuestions,
-  onResolveQuestion,
+  onSubmitQuestionAnswer,
   onReopenQuestion,
   onGoToQuestions,
   onGoToCopy,
@@ -132,23 +173,24 @@ export default function ReviewPage({
   const [findingFilter, setFindingFilter] = useState<FindingFilter>('all');
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
 
-  // Question editing, answering, & copying state
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
-  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [editingAnswerId, setEditingAnswerId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newQuestionText, setNewQuestionText] = useState('');
   const [newQuestionReason, setNewQuestionReason] = useState('');
   const [newQuestionPriority, setNewQuestionPriority] = useState<Priority>('medium');
 
-  const displayText = analysis.normalized_request || analysis.original_request;
+  const displayText = analysis.original_request;
   const segments = buildHighlightedSegments(displayText, analysis.confirmed, unclearFindings);
   const selectedFinding = allFindings.find((f) => f.id === selectedFindingId) ?? null;
 
-  const openQuestionsCount = questions.filter((q) => !q.resolved).length;
-  const resolvedQuestionsCount = questions.filter((q) => q.resolved).length;
+  const openQuestionsCount = questions.filter(
+    (q) => getQuestionStatus(q) !== 'decision_confirmed'
+  ).length;
+  const resolvedQuestionsCount = questions.length - openQuestionsCount;
 
   const nestedNote = (() => {
     for (const u of unclearFindings) {
@@ -187,8 +229,14 @@ export default function ReviewPage({
   const handleCopyAllQuestions = () => {
     const formatted = questions
       .map((q, idx) => {
-        const status = q.resolved ? ` [RESOLVED: ${q.answer}]` : '';
-        return `${idx + 1}. [${q.priority.toUpperCase()}] ${q.question}${status}`;
+        const status = getQuestionStatus(q);
+        const tag =
+          status === 'decision_confirmed'
+            ? ` [CONFIRMED: ${q.answer}]`
+            : q.answer.trim()
+              ? ` [UNRESOLVED NOTE: ${q.answer}]`
+              : '';
+        return `${idx + 1}. [${q.priority.toUpperCase()}] ${q.question}${tag}`;
       })
       .join('\n');
     handleCopyText('all-questions', formatted);
@@ -221,6 +269,8 @@ export default function ReviewPage({
       priority: newQuestionPriority,
       answer: '',
       resolved: false,
+      clarification_status: 'awaiting_answer',
+      clarification_note: null,
     };
     onUpdateQuestions([...questions, newItem]);
     setNewQuestionText('');
@@ -260,15 +310,15 @@ export default function ReviewPage({
     ];
 
     const filteredQuestions = questions.filter((q) => {
-      if (questionFilter === 'open') return !q.resolved;
-      if (questionFilter === 'resolved') return q.resolved;
+      const confirmed = getQuestionStatus(q) === 'decision_confirmed';
+      if (questionFilter === 'open') return !confirmed;
+      if (questionFilter === 'resolved') return confirmed;
       return true;
     });
 
     return (
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Prioritized Questions */}
           <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl flex flex-col overflow-hidden">
             <div className="p-5 sm:p-6 border-b border-umber/15 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -277,8 +327,9 @@ export default function ReviewPage({
                     Clarification questions for the client
                   </h1>
                   <p className="mt-1 text-xs text-charcoal/75 leading-relaxed">
-                    Resolve High-priority questions first. Unanswered questions stay{' '}
-                    <strong>Open</strong> and are never treated as confirmed facts.
+                    Submitting an undecided reply (e.g. &ldquo;haven&apos;t decided
+                    yet&rdquo;) saves a note without marking the decision Confirmed.
+                    Only settled decisions update the brief.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -308,13 +359,12 @@ export default function ReviewPage({
                 </div>
               </div>
 
-              {/* Filter Tabs: All / Open / Resolved */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
                     { id: 'all', label: 'All questions', count: questions.length },
-                    { id: 'open', label: 'Open', count: openQuestionsCount },
-                    { id: 'resolved', label: 'Resolved', count: resolvedQuestionsCount },
+                    { id: 'open', label: 'Open / Unresolved', count: openQuestionsCount },
+                    { id: 'resolved', label: 'Confirmed', count: resolvedQuestionsCount },
                   ] as { id: QuestionFilter; label: string; count: number }[]
                 ).map((tab) => {
                   const active = questionFilter === tab.id;
@@ -396,9 +446,9 @@ export default function ReviewPage({
               {filteredQuestions.length === 0 ? (
                 <p className="text-sm text-charcoal/70 py-8 text-center border border-dashed border-umber/25 rounded-lg">
                   {questionFilter === 'open'
-                    ? 'All clarification questions have been resolved.'
+                    ? 'All clarification questions have confirmed decisions.'
                     : questionFilter === 'resolved'
-                      ? 'No questions have been answered and resolved yet.'
+                      ? 'No questions have been confirmed yet.'
                       : 'No questions right now. You can add one above or continue to the brief.'}
                 </p>
               ) : (
@@ -430,14 +480,18 @@ export default function ReviewPage({
 
                       <div className="divide-y divide-umber/15">
                         {items.map((q) => {
+                          const qStatus = getQuestionStatus(q);
+                          const isConfirmed = qStatus === 'decision_confirmed';
+                          const isEditingAnswer = editingAnswerId === q.id;
                           const currentDraft = answerDrafts[q.id] ?? q.answer ?? '';
-                          const canResolve = currentDraft.trim().length > 0;
+                          const evaluation = classifyClarificationAnswer(q, currentDraft);
+                          const hasDraftText = currentDraft.trim().length > 0;
 
                           return (
                             <div
                               key={q.id}
                               className={`py-4 space-y-2.5 ${
-                                group.priority === 'high' && !q.resolved
+                                group.priority === 'high' && !isConfirmed
                                   ? 'pl-3 border-l-2 border-terracotta/60 -ml-3'
                                   : ''
                               }`}
@@ -449,15 +503,7 @@ export default function ReviewPage({
                                   </span>
                                   <div className="flex-1 space-y-1.5">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <span
-                                        className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded border ${
-                                          q.resolved
-                                            ? 'bg-plum text-cream border-plum'
-                                            : 'bg-parchment text-terracotta border-terracotta/35'
-                                        }`}
-                                      >
-                                        {q.resolved ? 'Resolved' : 'Open'}
-                                      </span>
+                                      <QuestionStatusBadge status={qStatus} />
                                       {q.finding_ids.map((fid) => (
                                         <span
                                           key={fid}
@@ -516,7 +562,7 @@ export default function ReviewPage({
                                   </button>
                                   <button
                                     type="button"
-                                    title="Edit question"
+                                    title="Edit question text"
                                     onClick={() => {
                                       setEditingQuestionId(q.id);
                                       setEditingText(q.question);
@@ -538,52 +584,118 @@ export default function ReviewPage({
 
                               <p className="pl-7 text-xs text-charcoal/70">{q.reason}</p>
 
-                              <div className="pl-7">
-                                {q.resolved ? (
+                              <div className="pl-7 space-y-2">
+                                {isConfirmed && !isEditingAnswer ? (
                                   <div className="p-3 rounded-md bg-parchment/75 border border-plum/25 flex flex-wrap items-center justify-between gap-2">
                                     <div className="text-xs">
                                       <span className="font-semibold text-plum">
-                                        Approved answer:{' '}
+                                        Confirmed decision:{' '}
                                       </span>
                                       <span className="font-serif text-sm text-charcoal">
                                         {q.answer}
                                       </span>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => onReopenQuestion(q.id)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      <span>Reopen</span>
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onChangeAnswerDraft(q.id, q.answer);
+                                          setEditingAnswerId(q.id);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-plum/25 bg-cream hover:bg-parchment text-xs text-plum font-medium"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                        <span>Edit answer</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => onReopenQuestion(q.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Reopen</span>
+                                      </button>
+                                    </div>
                                   </div>
                                 ) : (
-                                  <div className="flex flex-col sm:flex-row gap-2">
-                                    <input
-                                      type="text"
-                                      value={currentDraft}
-                                      onChange={(e) =>
-                                        setAnswerDrafts((prev) => ({
-                                          ...prev,
-                                          [q.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Record client's confirmed answer..."
-                                      className="flex-1 px-3 py-1.5 text-xs rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={!canResolve}
-                                      onClick={() =>
-                                        onResolveQuestion(q.id, currentDraft)
-                                      }
-                                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-plum hover:bg-plum/90 disabled:opacity-40 disabled:cursor-not-allowed text-cream text-xs font-medium shrink-0"
-                                    >
-                                      <MessageSquarePlus className="w-3.5 h-3.5" />
-                                      <span>Save answer &amp; resolve</span>
-                                    </button>
-                                  </div>
+                                  <>
+                                    <div className="flex flex-col sm:flex-row gap-2">
+                                      <input
+                                        type="text"
+                                        value={currentDraft}
+                                        onChange={(e) =>
+                                          onChangeAnswerDraft(q.id, e.target.value)
+                                        }
+                                        placeholder="Enter client's response..."
+                                        className="flex-1 px-3 py-1.5 text-xs rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
+                                      />
+                                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={!hasDraftText}
+                                          onClick={() => {
+                                            onSubmitQuestionAnswer(
+                                              q.id,
+                                              currentDraft,
+                                              'note'
+                                            );
+                                            setEditingAnswerId(null);
+                                          }}
+                                          title="Save response as an unresolved note without changing the brief"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-umber/35 bg-cream hover:bg-parchment disabled:opacity-40 disabled:cursor-not-allowed text-umber text-xs font-medium"
+                                        >
+                                          <Bookmark className="w-3 h-3" />
+                                          <span>Save note</span>
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          disabled={!evaluation.canConfirm}
+                                          onClick={() => {
+                                            onSubmitQuestionAnswer(
+                                              q.id,
+                                              currentDraft,
+                                              'confirm'
+                                            );
+                                            setEditingAnswerId(null);
+                                          }}
+                                          title={
+                                            evaluation.canConfirm
+                                              ? 'Confirm this settled decision and update the project brief'
+                                              : evaluation.reason ||
+                                                'Enter a concrete decision to confirm'
+                                          }
+                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-plum hover:bg-plum/90 disabled:opacity-40 disabled:cursor-not-allowed text-cream text-xs font-medium"
+                                        >
+                                          <MessageSquarePlus className="w-3.5 h-3.5" />
+                                          <span>Confirm decision</span>
+                                        </button>
+
+                                        {isEditingAnswer && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingAnswerId(null)}
+                                            className="px-2 py-1.5 text-xs text-umber"
+                                          >
+                                            Cancel
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {hasDraftText && !evaluation.canConfirm && evaluation.reason && (
+                                      <p className="text-[11px] text-terracotta flex items-start gap-1.5 leading-relaxed">
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                        <span>{evaluation.reason}</span>
+                                      </p>
+                                    )}
+
+                                    {!hasDraftText && q.answer && q.clarification_note && (
+                                      <p className="text-[11px] text-umber">
+                                        Saved note: &ldquo;{q.answer}&rdquo; — {q.clarification_note}
+                                      </p>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -597,7 +709,6 @@ export default function ReviewPage({
             </div>
           </section>
 
-          {/* Right Column: Live Unresolved Decisions & Next Step */}
           <aside className="lg:col-span-5">
             <div className="bg-cream border border-umber/25 rounded-xl p-6">
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-umber/15">
@@ -674,7 +785,7 @@ export default function ReviewPage({
   return (
     <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: Source Request with Verbatim Evidence Highlights */}
+        {/* LEFT COLUMN: Raw Original Request with Verbatim Evidence Highlights */}
         <section className="lg:col-span-5 space-y-4">
           <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
             <div className="flex items-center justify-between gap-2">
@@ -684,11 +795,11 @@ export default function ReviewPage({
               <span className="font-mono text-[11px] text-umber">Source of truth</span>
             </div>
             <p className="mt-1 text-xs text-charcoal/70 leading-relaxed">
-              Every Confirmed and Unclear finding is verified verbatim against this text.
-              Unmentioned topics appear under Missing.
+              Every Confirmed and Unclear finding is verified verbatim against this
+              unmodified text. Unmentioned topics appear under Missing.
             </p>
 
-            <div className="mt-4 p-4 rounded-lg bg-parchment/30 border border-umber/15 font-serif text-[17px] leading-[1.85] text-charcoal">
+            <div className="mt-4 p-4 rounded-lg bg-parchment/30 border border-umber/15 font-serif text-[17px] leading-[1.85] text-charcoal whitespace-pre-wrap">
               {segments.map((seg, index) => {
                 const isSelected =
                   selectedFindingId !== null &&
@@ -789,10 +900,9 @@ export default function ReviewPage({
             )}
           </div>
 
-          {/* Decision Category Snapshot */}
           <div className="bg-cream border border-umber/25 rounded-xl p-5">
             <div className="flex items-center justify-between text-xs font-semibold text-plum mb-3">
-              <span>8 decision categories</span>
+              <span>Decision categories</span>
               <span className="font-mono text-umber">
                 {liveResolvedCount} / {analysis.completeness.total_count} settled
               </span>
@@ -856,7 +966,6 @@ export default function ReviewPage({
           </div>
 
           <div className="p-5 space-y-6 lg:max-h-[calc(100vh-19rem)] lg:overflow-y-auto editorial-scroll">
-            {/* Confirmed Group */}
             {showConfirmed && (
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-plum/20">
@@ -933,7 +1042,6 @@ export default function ReviewPage({
               </div>
             )}
 
-            {/* Unclear Group */}
             {showUnclear && (
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-terracotta/25">
@@ -985,7 +1093,7 @@ export default function ReviewPage({
                                   : 'bg-parchment text-terracotta border-terracotta/35'
                               }`}
                             >
-                              {item.resolved_by_user ? 'Resolved by you' : 'Unclear'}
+                              {item.resolved_by_user ? 'Confirmed by you' : 'Unclear'}
                             </span>
                             <span className="text-[11px] px-2 py-0.5 rounded bg-parchment border border-umber/20 text-umber">
                               {item.category_label}
@@ -994,7 +1102,7 @@ export default function ReviewPage({
                             {item.downgraded && (
                               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-muted-rose/60 text-umber">
                                 <AlertTriangle className="w-3 h-3 text-terracotta" />
-                                Quote unverified — downgraded
+                                Downgraded
                               </span>
                             )}
                           </div>
@@ -1014,7 +1122,12 @@ export default function ReviewPage({
                           )}
                           {item.resolved_by_user && item.user_answer && (
                             <p className="mt-1.5 text-xs text-plum font-medium">
-                              Approved answer: &ldquo;{item.user_answer}&rdquo;
+                              Confirmed answer: &ldquo;{item.user_answer}&rdquo;
+                            </p>
+                          )}
+                          {!item.resolved_by_user && item.user_answer && (
+                            <p className="mt-1.5 text-xs text-umber">
+                              Unresolved note saved: &ldquo;{item.user_answer}&rdquo; (still open)
                             </p>
                           )}
                           {item.related_question_id && !item.resolved_by_user && (
@@ -1031,7 +1144,6 @@ export default function ReviewPage({
               </div>
             )}
 
-            {/* Missing Group */}
             {showMissing && (
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-umber/25">
@@ -1074,7 +1186,7 @@ export default function ReviewPage({
                                   : 'bg-cream text-umber border-umber/30'
                               }`}
                             >
-                              {item.resolved_by_user ? 'Resolved by you' : 'Missing'}
+                              {item.resolved_by_user ? 'Confirmed by you' : 'Missing'}
                             </span>
                             <span className="text-[11px] px-2 py-0.5 rounded bg-cream border border-umber/20 text-umber">
                               {item.category_label}
@@ -1083,14 +1195,19 @@ export default function ReviewPage({
                           </div>
                           <span className="text-[11px] text-umber">
                             {item.resolved_by_user
-                              ? 'Answered in Questions'
+                              ? 'Confirmed in Questions'
                               : 'Nothing to quote'}
                           </span>
                         </div>
                         <p className="mt-1 text-xs text-charcoal/75">{item.description}</p>
                         {item.resolved_by_user && item.user_answer && (
                           <p className="mt-1.5 text-xs text-plum font-medium">
-                            Approved answer: &ldquo;{item.user_answer}&rdquo;
+                            Confirmed answer: &ldquo;{item.user_answer}&rdquo;
+                          </p>
+                        )}
+                        {!item.resolved_by_user && item.user_answer && (
+                          <p className="mt-1.5 text-xs text-umber">
+                            Unresolved note saved: &ldquo;{item.user_answer}&rdquo; (still open)
                           </p>
                         )}
                         {item.related_question_id && !item.resolved_by_user && (
@@ -1107,12 +1224,11 @@ export default function ReviewPage({
             )}
           </div>
 
-          {/* Clear Next Step Footer */}
           <div className="px-5 py-3.5 border-t border-umber/15 bg-parchment/45 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-charcoal/75">
               {openQuestionsCount > 0
                 ? `${openQuestionsCount} clarification question(s) open`
-                : 'All clarification questions resolved'}
+                : 'All clarification questions confirmed'}
             </span>
             <div className="flex flex-wrap items-center gap-2.5">
               <button

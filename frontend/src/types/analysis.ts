@@ -5,6 +5,7 @@ export type DecisionCategory =
   | 'content'
   | 'design_direction'
   | 'deadline'
+  | 'constraints'
   | 'responsibilities'
   | 'definition_of_done';
 
@@ -12,11 +13,19 @@ export type FindingStatus = 'confirmed' | 'unclear' | 'missing';
 
 export type Priority = 'high' | 'medium' | 'low';
 
+export type ClarificationStatus =
+  | 'awaiting_answer'
+  | 'answer_received_unresolved'
+  | 'needs_clarification'
+  | 'decision_confirmed';
+
 export interface EvidenceSpan {
   quote: string;
   start: number;
   end: number;
   verified: boolean;
+  claim_supported?: boolean;
+  support_reason?: string | null;
 }
 
 export interface Finding {
@@ -53,6 +62,8 @@ export interface ClarificationQuestion {
   priority: Priority;
   answer: string;
   resolved: boolean;
+  clarification_status?: ClarificationStatus;
+  clarification_note?: string | null;
 }
 
 export interface BriefField {
@@ -65,6 +76,7 @@ export interface BriefField {
   client_hint: string | null;
   edited_by_user: boolean;
   answered_by_question_id?: string | null;
+  confirmed_question_answers?: Record<string, string>;
 }
 
 export interface DeliverableItem {

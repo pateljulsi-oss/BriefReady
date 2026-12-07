@@ -11,6 +11,7 @@ CATEGORY_DEFAULT_PRIORITY: dict[DecisionCategory, Priority] = {
     "pages": "high",
     "features": "high",
     "deadline": "high",
+    "constraints": "high",
     "definition_of_done": "high",
     "content": "medium",
     "design_direction": "medium",
@@ -32,6 +33,12 @@ def _question_for_unclear_group(
         return (
             f"You mentioned {quote_summary}—what is the exact target date the project must be live?",
             "Timeline ambiguity blocks realistic scoping, scheduling, and quoting.",
+            "high",
+        )
+    if category == "constraints":
+        return (
+            f"You mentioned {quote_summary}—what exact budget limit, technical restriction, or measurable performance/security standard applies?",
+            "Ambiguous constraints lead to mismatched technical choices or budget overruns.",
             "high",
         )
     if category == "design_direction":
@@ -64,17 +71,47 @@ def _question_for_unclear_group(
 def _question_for_missing_item(item: Finding) -> tuple[str, str, Priority]:
     title_lower = item.title.lower()
 
+    if item.category == "pages" and "remaining" in title_lower:
+        return (
+            "Besides the page(s) already mentioned, which other pages or screens do you need, and what is the total count?",
+            "Knowing the full page/screen list prevents hidden scope growth.",
+            "high",
+        )
     if item.category == "pages":
         return (
             "Which specific pages or screens do you need (for example Home, Services, About, Contact)? Please list them.",
             "Page or screen count directly determines design and build effort.",
             "high",
         )
-    if item.category == "features" and "workflow" in title_lower:
+    if "user roles" in title_lower:
         return (
-            "For online booking or ordering, how should payment, confirmations, and scheduling/delivery work?",
-            "Core workflow rules (payment vs. no payment, confirmations) block architecture and cost estimates.",
+            "Which user roles are needed (e.g., admin, staff, customer/member), and what should each role be able to see or edit?",
+            "Role-based permissions affect authentication, UI views, and security.",
             "high",
+        )
+    if "payment and pricing" in title_lower:
+        return (
+            "For online booking or ordering, is payment required upfront, pay-on-pickup/invoice, or free—and which payment methods/providers should be supported?",
+            "Payment rules determine third-party integrations, compliance, and build effort.",
+            "high",
+        )
+    if "scheduling or fulfillment" in title_lower:
+        return (
+            "How should scheduling (time-slot duration, availability, time zones) or fulfillment (pickup, local delivery, shipping) work?",
+            "Workflow rules must be settled before designing data flows or calendars.",
+            "high",
+        )
+    if "confirmations" in title_lower:
+        return (
+            "When a booking or order is submitted, should it confirm automatically or wait for manual approval, and how should notifications be sent?",
+            "Determines booking state rules and email/SMS notification scope.",
+            "medium",
+        )
+    if "cancellation and refund" in title_lower:
+        return (
+            "What is your cancellation, rescheduling, or refund policy for bookings or orders?",
+            "Clarifies edge-case business rules before launch.",
+            "low",
         )
     if item.category == "features":
         return (
@@ -88,6 +125,24 @@ def _question_for_missing_item(item: Finding) -> tuple[str, str, Priority]:
             "A clear deadline is required to plan milestones and feasibility.",
             "high",
         )
+    if item.category == "constraints" and "budget" in title_lower:
+        return (
+            "What is your target budget range or maximum spending cap for this project, if any?",
+            "Budget constraints determine feasible scope, stack, and third-party tools.",
+            "medium",
+        )
+    if item.category == "constraints":
+        return (
+            "Are there any required technologies, platforms (iOS/Android/web), performance targets, or security/compliance restrictions?",
+            "Technical and compliance constraints directly shape architecture and hosting choices.",
+            "medium",
+        )
+    if "supported devices" in title_lower:
+        return (
+            "Which devices, screen sizes, or platforms must be supported (desktop, mobile web, iOS, Android, specific browsers)?",
+            "Device and platform targets affect UI layout, testing effort, and acceptance.",
+            "medium",
+        )
     if item.category == "definition_of_done":
         return (
             "What must be working and verified for you to consider the project finished and ready to launch?",
@@ -99,6 +154,24 @@ def _question_for_missing_item(item: Finding) -> tuple[str, str, Priority]:
             "What type of product are we building (marketing website, web app, mobile app, internal tool) and what is its main goal?",
             "Project type drives technical stack and scope.",
             "high",
+        )
+    if "writes and supplies text copy" in title_lower:
+        return (
+            "Who will write the written text copy (headings, descriptions, policies) for each page or screen?",
+            "Copywriting ownership determines who is blocked before design and launch.",
+            "medium",
+        )
+    if "media quantity" in title_lower:
+        return (
+            "Approximately how many photos, images, or media files will be used, and in what formats/resolution will they be provided?",
+            "Asset counts and formats affect layout, optimization, and asset prep.",
+            "medium",
+        )
+    if "content and asset delivery" in title_lower:
+        return (
+            "By what exact date will all text copy, photos, and assets be delivered so development is not delayed?",
+            "Late content delivery is one of the most common causes of missed launch dates.",
+            "medium",
         )
     if item.category == "content":
         return (
@@ -142,13 +215,11 @@ def generate_questions(
     """
     draft_questions: list[tuple[Priority, DecisionCategory, str, str, list[str]]] = []
 
-    # Group Unclear items by category so duplicate vague phrases (e.g. ASAP + Q3 launch) form one crisp question
     unclear_by_category: dict[DecisionCategory, list[Finding]] = {}
     for item in unclear:
         unclear_by_category.setdefault(item.category, []).append(item)
 
     for cat, items in unclear_by_category.items():
-        # If an unclear item came from an unverified downgraded quote, make a targeted question
         downgraded_items = [i for i in items if i.downgraded and i.evidence is None]
         regular_items = [i for i in items if not (i.downgraded and i.evidence is None)]
 
@@ -169,12 +240,10 @@ def generate_questions(
                 )
             )
 
-    # One question per Missing item
     for m_item in missing:
         q_text, reason, prio = _question_for_missing_item(m_item)
         draft_questions.append((prio, m_item.category, q_text, reason, [m_item.id]))
 
-    # Sort deterministically: High -> Medium -> Low
     draft_questions.sort(key=lambda entry: PRIORITY_ORDER[entry[0]])
 
     questions: list[ClarificationQuestion] = []

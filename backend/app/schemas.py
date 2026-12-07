@@ -8,12 +8,19 @@ DecisionCategory = Literal[
     "content",
     "design_direction",
     "deadline",
+    "constraints",
     "responsibilities",
     "definition_of_done",
 ]
 
 FindingStatus = Literal["confirmed", "unclear", "missing"]
 Priority = Literal["high", "medium", "low"]
+ClarificationStatus = Literal[
+    "awaiting_answer",
+    "answer_received_unresolved",
+    "needs_clarification",
+    "decision_confirmed",
+]
 
 CATEGORY_LABELS: dict[DecisionCategory, str] = {
     "project_type": "Project type",
@@ -22,6 +29,7 @@ CATEGORY_LABELS: dict[DecisionCategory, str] = {
     "content": "Content",
     "design_direction": "Design direction",
     "deadline": "Deadline",
+    "constraints": "Constraints",
     "responsibilities": "Responsibilities",
     "definition_of_done": "Definition of done",
 }
@@ -33,6 +41,7 @@ ALL_CATEGORIES: list[DecisionCategory] = [
     "content",
     "design_direction",
     "deadline",
+    "constraints",
     "responsibilities",
     "definition_of_done",
 ]
@@ -64,6 +73,8 @@ class EvidenceSpan(BaseModel):
     start: int
     end: int
     verified: bool
+    claim_supported: bool = True
+    support_reason: str | None = None
 
 
 class Finding(BaseModel):
@@ -100,6 +111,8 @@ class ClarificationQuestion(BaseModel):
     priority: Priority
     answer: str = ""
     resolved: bool = False
+    clarification_status: ClarificationStatus = "awaiting_answer"
+    clarification_note: str | None = None
 
 
 class BriefField(BaseModel):

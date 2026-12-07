@@ -140,7 +140,7 @@ def build_project_brief(
         )
     )
 
-    # 6. Client responsibilities (exclude explicitly developer-assigned items)
+    # 6. Client responsibilities
     client_resp = [
         f
         for f in confirmed
@@ -155,7 +155,7 @@ def build_project_brief(
         custom_findings=client_resp,
     )
 
-    # 7. Developer responsibilities (only if explicitly stated in the request)
+    # 7. Developer responsibilities
     dev_resp = [
         f
         for f in confirmed
@@ -170,7 +170,14 @@ def build_project_brief(
     )
 
     # 8. Deadline and constraints
-    add_category_field("deadline_constraints", "Deadline and constraints", "deadline")
+    add_category_field("deadline_constraints", "Deadline and timeline", "deadline")
+
+    # 8b. Dedicated Constraints (budget, platform, tech stack, security, performance)
+    add_category_field(
+        "constraints",
+        "Constraints (budget, platform, tech, security)",
+        "constraints",
+    )
 
     # 9. Unresolved decisions
     unresolved_labels = []
@@ -187,7 +194,7 @@ def build_project_brief(
             label="Unresolved decisions",
             value=", ".join(unresolved_labels)
             if unresolved_labels
-            else "None — all 8 decision categories resolved",
+            else f"None — all {len(ALL_CATEGORIES)} decision categories resolved",
             is_confirmed=len(unresolved_labels) == 0,
             source_finding_ids=[],
             asked_in_question_ids=[q.id for q in questions],
@@ -201,7 +208,7 @@ def build_project_brief(
         "definition_of_done", "Definition of done", "definition_of_done"
     )
 
-    # Supporting context fields synced with Content & Design direction questions
+    # Supporting context fields
     add_category_field("design_direction", "Design direction", "design_direction")
     add_category_field("content", "Content & assets", "content")
 
@@ -233,7 +240,14 @@ def build_deliverables_checklist(
             )
         )
 
-    unresolved_categories = ("pages", "features", "content", "design_direction", "definition_of_done")
+    unresolved_categories = (
+        "pages",
+        "features",
+        "content",
+        "design_direction",
+        "constraints",
+        "definition_of_done",
+    )
     unresolved_idx = 1
     for m in missing:
         if m.category in unresolved_categories:
