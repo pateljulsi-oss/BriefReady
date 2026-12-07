@@ -6,6 +6,25 @@
   html {
     background-color: #F7F0E5;
     color: #282321;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    overflow-x: clip;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font-family: inherit;
   }
 
   ::selection {
@@ -40,9 +59,4 @@
 
 .editorial-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(64, 38, 59, 0.45);
-}
-
-
-#nl-badge-frame {
-    display: none !important;
 }

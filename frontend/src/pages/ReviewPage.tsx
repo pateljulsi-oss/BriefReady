@@ -113,7 +113,7 @@ function PriorityBadge({ priority }: { priority: Priority }) {
   const styles: Record<Priority, string> = {
     high: 'bg-terracotta/15 text-terracotta border-terracotta/35',
     medium: 'bg-muted-rose/45 text-umber border-umber/25',
-    low: 'bg-parchment text-charcoal/75 border-umber/20',
+    low: 'bg-parchment text-charcoal/80 border-umber/20',
   };
   const label = priority.charAt(0).toUpperCase() + priority.slice(1);
   return (
@@ -130,7 +130,7 @@ function QuestionStatusBadge({ status }: { status: ClarificationStatus }) {
       style: 'bg-parchment text-terracotta border-terracotta/35',
     },
     answer_received_unresolved: {
-      label: 'Unresolved note',
+      label: 'Answer submitted — unresolved',
       style: 'bg-muted-rose/40 text-umber border-umber/35',
     },
     needs_clarification: {
@@ -138,7 +138,7 @@ function QuestionStatusBadge({ status }: { status: ClarificationStatus }) {
       style: 'bg-muted-rose/55 text-terracotta border-terracotta/45',
     },
     decision_confirmed: {
-      label: 'Confirmed',
+      label: 'Decision confirmed',
       style: 'bg-plum text-cream border-plum',
     },
   };
@@ -317,8 +317,14 @@ export default function ReviewPage({
     });
 
     return (
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+      <main
+        role="tabpanel"
+        id="panel-questions"
+        aria-labelledby="tab-questions"
+        className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6"
+      >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Prioritized Questions */}
           <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl flex flex-col overflow-hidden">
             <div className="p-5 sm:p-6 border-b border-umber/15 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -327,30 +333,29 @@ export default function ReviewPage({
                     Clarification questions for the client
                   </h1>
                   <p className="mt-1 text-xs text-charcoal/75 leading-relaxed">
-                    Submitting an undecided reply (e.g. &ldquo;haven&apos;t decided
-                    yet&rdquo;) saves a note without marking the decision Confirmed.
-                    Only settled decisions update the brief.
+                    Undecided replies (e.g. &ldquo;haven&apos;t decided yet&rdquo;) are
+                    saved as unresolved notes without updating the confirmed brief.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setShowAddForm((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-plum/25 bg-parchment/60 hover:bg-parchment text-plum text-xs font-medium transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-md border border-plum/25 bg-parchment/60 hover:bg-parchment text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Add question</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyAllQuestions}
                     disabled={questions.length === 0}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-terracotta hover:bg-umber disabled:opacity-50 text-cream text-xs font-semibold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-md bg-terracotta hover:bg-umber disabled:opacity-50 text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                   >
                     {copiedKey === 'all-questions' ? (
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
                     <span>
                       {copiedKey === 'all-questions' ? 'Copied!' : 'Copy questions'}
@@ -373,7 +378,7 @@ export default function ReviewPage({
                       key={tab.id}
                       type="button"
                       onClick={() => setQuestionFilter(tab.id)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/40 ${
+                      className={`px-3 py-1.5 min-h-[36px] rounded-md text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                         active
                           ? 'bg-plum text-cream'
                           : 'bg-parchment/65 text-charcoal/80 hover:bg-parchment hover:text-plum'
@@ -389,7 +394,11 @@ export default function ReviewPage({
               </div>
 
               {copyFeedback && (
-                <p className="text-xs text-plum bg-parchment/80 border border-plum/20 rounded px-3 py-1.5">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs text-plum bg-parchment/80 border border-plum/20 rounded px-3 py-1.5"
+                >
                   {copyFeedback}
                 </p>
               )}
@@ -399,6 +408,7 @@ export default function ReviewPage({
                   <p className="text-xs font-semibold text-plum">Add custom question</p>
                   <input
                     type="text"
+                    aria-label="Custom question text"
                     value={newQuestionText}
                     onChange={(e) => setNewQuestionText(e.target.value)}
                     placeholder="Write a clear, specific question for the client..."
@@ -407,12 +417,14 @@ export default function ReviewPage({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
                       type="text"
+                      aria-label="Reason question matters"
                       value={newQuestionReason}
                       onChange={(e) => setNewQuestionReason(e.target.value)}
                       placeholder="Why this matters (optional)"
                       className="sm:col-span-2 px-3 py-2 text-xs rounded border border-umber/30 bg-cream focus:outline-none focus:border-plum"
                     />
                     <select
+                      aria-label="Question priority"
                       value={newQuestionPriority}
                       onChange={(e) => setNewQuestionPriority(e.target.value as Priority)}
                       className="px-3 py-2 text-xs rounded border border-umber/30 bg-cream focus:outline-none focus:border-plum"
@@ -426,14 +438,14 @@ export default function ReviewPage({
                     <button
                       type="button"
                       onClick={handleAddQuestion}
-                      className="px-3 py-1.5 rounded bg-plum text-cream text-xs font-medium"
+                      className="px-3.5 py-2 rounded bg-plum text-cream text-xs font-medium"
                     >
                       Save question
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowAddForm(false)}
-                      className="px-3 py-1.5 text-xs text-umber"
+                      className="px-3 py-2 text-xs text-umber"
                     >
                       Cancel
                     </button>
@@ -442,7 +454,7 @@ export default function ReviewPage({
               )}
             </div>
 
-            <div className="p-5 sm:p-6 space-y-6 lg:max-h-[calc(100vh-21rem)] lg:overflow-y-auto editorial-scroll">
+            <div className="p-5 sm:p-6 space-y-6 lg:max-h-[calc(100vh-22rem)] lg:overflow-y-auto editorial-scroll">
               {filteredQuestions.length === 0 ? (
                 <p className="text-sm text-charcoal/70 py-8 text-center border border-dashed border-umber/25 rounded-lg">
                   {questionFilter === 'open'
@@ -496,12 +508,12 @@ export default function ReviewPage({
                                   : ''
                               }`}
                             >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="flex items-start gap-2.5 flex-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2.5 flex-1 min-w-0">
                                   <span className="font-mono text-xs text-umber pt-0.5 shrink-0">
                                     {q.id}
                                   </span>
-                                  <div className="flex-1 space-y-1.5">
+                                  <div className="flex-1 min-w-0 space-y-1.5">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <QuestionStatusBadge status={qStatus} />
                                       {q.finding_ids.map((fid) => (
@@ -518,6 +530,7 @@ export default function ReviewPage({
                                       <div className="space-y-2 pt-1">
                                         <textarea
                                           rows={2}
+                                          aria-label={`Edit question ${q.id}`}
                                           value={editingText}
                                           onChange={(e) => setEditingText(e.target.value)}
                                           className="w-full p-2 text-sm rounded border border-plum bg-parchment/40 focus:outline-none"
@@ -526,14 +539,14 @@ export default function ReviewPage({
                                           <button
                                             type="button"
                                             onClick={() => handleSaveEditQuestion(q.id)}
-                                            className="px-2.5 py-1 rounded bg-plum text-cream text-xs"
+                                            className="px-3 py-1.5 rounded bg-plum text-cream text-xs"
                                           >
                                             Save
                                           </button>
                                           <button
                                             type="button"
                                             onClick={() => setEditingQuestionId(null)}
-                                            className="px-2.5 py-1 text-xs text-umber"
+                                            className="px-3 py-1.5 text-xs text-umber"
                                           >
                                             Cancel
                                           </button>
@@ -550,34 +563,37 @@ export default function ReviewPage({
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
+                                    aria-label={`Copy question ${q.id}`}
                                     title="Copy question"
                                     onClick={() => handleCopyText(q.id, q.question)}
-                                    className="p-1.5 rounded hover:bg-parchment text-umber hover:text-plum"
+                                    className="p-2 rounded hover:bg-parchment text-umber hover:text-plum focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                   >
                                     {copiedKey === q.id ? (
-                                      <Check className="w-3.5 h-3.5 text-plum" />
+                                      <Check className="w-3.5 h-3.5 text-plum" aria-hidden="true" />
                                     ) : (
-                                      <Copy className="w-3.5 h-3.5" />
+                                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                     )}
                                   </button>
                                   <button
                                     type="button"
+                                    aria-label={`Edit question ${q.id}`}
                                     title="Edit question text"
                                     onClick={() => {
                                       setEditingQuestionId(q.id);
                                       setEditingText(q.question);
                                     }}
-                                    className="p-1.5 rounded hover:bg-parchment text-umber hover:text-plum"
+                                    className="p-2 rounded hover:bg-parchment text-umber hover:text-plum focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                   >
-                                    <Pencil className="w-3.5 h-3.5" />
+                                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                   </button>
                                   <button
                                     type="button"
+                                    aria-label={`Delete question ${q.id}`}
                                     title="Delete question"
                                     onClick={() => handleDeleteQuestion(q.id)}
-                                    className="p-1.5 rounded hover:bg-muted-rose/50 text-umber hover:text-terracotta"
+                                    className="p-2 rounded hover:bg-muted-rose/50 text-umber hover:text-terracotta focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                   </button>
                                 </div>
                               </div>
@@ -591,7 +607,7 @@ export default function ReviewPage({
                                       <span className="font-semibold text-plum">
                                         Confirmed decision:{' '}
                                       </span>
-                                      <span className="font-serif text-sm text-charcoal">
+                                      <span className="text-sm font-medium text-charcoal">
                                         {q.answer}
                                       </span>
                                     </div>
@@ -602,17 +618,17 @@ export default function ReviewPage({
                                           onChangeAnswerDraft(q.id, q.answer);
                                           setEditingAnswerId(q.id);
                                         }}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-plum/25 bg-cream hover:bg-parchment text-xs text-plum font-medium"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded border border-plum/25 bg-cream hover:bg-parchment text-xs text-plum font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                       >
-                                        <Pencil className="w-3 h-3" />
+                                        <Pencil className="w-3 h-3" aria-hidden="true" />
                                         <span>Edit answer</span>
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => onReopenQuestion(q.id)}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                       >
-                                        <RotateCcw className="w-3 h-3" />
+                                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
                                         <span>Reopen</span>
                                       </button>
                                     </div>
@@ -622,12 +638,13 @@ export default function ReviewPage({
                                     <div className="flex flex-col sm:flex-row gap-2">
                                       <input
                                         type="text"
+                                        aria-label={`Answer for ${q.id}`}
                                         value={currentDraft}
                                         onChange={(e) =>
                                           onChangeAnswerDraft(q.id, e.target.value)
                                         }
                                         placeholder="Enter client's response..."
-                                        className="flex-1 px-3 py-1.5 text-xs rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
+                                        className="flex-1 px-3 py-2 min-h-[38px] text-xs rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
                                       />
                                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                         <button
@@ -642,9 +659,9 @@ export default function ReviewPage({
                                             setEditingAnswerId(null);
                                           }}
                                           title="Save response as an unresolved note without changing the brief"
-                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-umber/35 bg-cream hover:bg-parchment disabled:opacity-40 disabled:cursor-not-allowed text-umber text-xs font-medium"
+                                          className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] rounded border border-umber/35 bg-cream hover:bg-parchment disabled:opacity-40 disabled:cursor-not-allowed text-umber text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                         >
-                                          <Bookmark className="w-3 h-3" />
+                                          <Bookmark className="w-3 h-3" aria-hidden="true" />
                                           <span>Save note</span>
                                         </button>
 
@@ -665,9 +682,9 @@ export default function ReviewPage({
                                               : evaluation.reason ||
                                                 'Enter a concrete decision to confirm'
                                           }
-                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-plum hover:bg-plum/90 disabled:opacity-40 disabled:cursor-not-allowed text-cream text-xs font-medium"
+                                          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded bg-plum hover:bg-plum/90 disabled:opacity-40 disabled:cursor-not-allowed text-cream text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                                         >
-                                          <MessageSquarePlus className="w-3.5 h-3.5" />
+                                          <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
                                           <span>Confirm decision</span>
                                         </button>
 
@@ -675,7 +692,7 @@ export default function ReviewPage({
                                           <button
                                             type="button"
                                             onClick={() => setEditingAnswerId(null)}
-                                            className="px-2 py-1.5 text-xs text-umber"
+                                            className="px-2 py-2 text-xs text-umber"
                                           >
                                             Cancel
                                           </button>
@@ -685,7 +702,7 @@ export default function ReviewPage({
 
                                     {hasDraftText && !evaluation.canConfirm && evaluation.reason && (
                                       <p className="text-[11px] text-terracotta flex items-start gap-1.5 leading-relaxed">
-                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                                         <span>{evaluation.reason}</span>
                                       </p>
                                     )}
@@ -710,7 +727,7 @@ export default function ReviewPage({
           </section>
 
           <aside className="lg:col-span-5">
-            <div className="bg-cream border border-umber/25 rounded-xl p-6">
+            <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-umber/15">
                 <h2 className="text-sm font-semibold text-plum">
                   Decision categories
@@ -766,10 +783,10 @@ export default function ReviewPage({
               <button
                 type="button"
                 onClick={onGoToCopy}
-                className="mt-4 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors"
+                className="mt-4 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <span>Continue to Final Brief &amp; Checklist</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Open Brief &amp; Checklist</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </aside>
@@ -783,7 +800,12 @@ export default function ReviewPage({
   const showMissing = findingFilter === 'all' || findingFilter === 'missing';
 
   return (
-    <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    <main
+      role="tabpanel"
+      id="panel-findings"
+      aria-labelledby="tab-findings"
+      className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6"
+    >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Raw Original Request with Verbatim Evidence Highlights */}
         <section className="lg:col-span-5 space-y-4">
@@ -795,11 +817,11 @@ export default function ReviewPage({
               <span className="font-mono text-[11px] text-umber">Source of truth</span>
             </div>
             <p className="mt-1 text-xs text-charcoal/70 leading-relaxed">
-              Every Confirmed and Unclear finding is verified verbatim against this
-              unmodified text. Unmentioned topics appear under Missing.
+              Every Confirmed and Unclear finding links to verbatim text below. Click a
+              highlighted phrase to jump to its finding.
             </p>
 
-            <div className="mt-4 p-4 rounded-lg bg-parchment/30 border border-umber/15 font-serif text-[17px] leading-[1.85] text-charcoal whitespace-pre-wrap">
+            <div className="mt-4 p-4 rounded-lg bg-parchment/30 border border-umber/15 text-[15px] leading-[1.85] text-charcoal whitespace-pre-wrap break-words">
               {segments.map((seg, index) => {
                 const isSelected =
                   selectedFindingId !== null &&
@@ -811,7 +833,7 @@ export default function ReviewPage({
                 let classes = '';
                 if (isSelected) {
                   classes =
-                    'bg-muted-rose text-charcoal rounded-sm px-0.5 border-b-2 border-terracotta';
+                    'bg-muted-rose text-charcoal rounded-sm px-0.5 border-b-2 border-terracotta font-medium';
                 } else if (hasUnclear && hasConfirmed) {
                   classes = 'bg-plum/5 border-b-2 border-dotted border-terracotta';
                 } else if (hasConfirmed) {
@@ -831,7 +853,7 @@ export default function ReviewPage({
                     key={index}
                     type="button"
                     onClick={() => clickTarget && handleSelectFromText(clickTarget)}
-                    className={`inline text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-plum/50 transition-colors ${classes}`}
+                    className={`inline text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 transition-colors ${classes}`}
                   >
                     {seg.text}
                   </button>
@@ -849,7 +871,7 @@ export default function ReviewPage({
                     <span
                       key={idx}
                       title={`${vt.reason} — ${vt.clarification_needed}`}
-                      className="font-serif italic text-sm text-umber border-b border-dotted border-terracotta px-1"
+                      className="text-xs italic text-umber border-b border-dotted border-terracotta px-1"
                     >
                       {vt.phrase}
                     </span>
@@ -860,7 +882,7 @@ export default function ReviewPage({
 
             {nestedNote && (
               <div className="mt-3 pt-3 border-t border-umber/15 text-xs text-charcoal/75 leading-relaxed">
-                <strong className="text-plum">Nested evidence.</strong> &ldquo;
+                <strong className="text-plum">Nested evidence:</strong> &ldquo;
                 {nestedNote.innerQuote}&rdquo; sits inside &ldquo;{nestedNote.outerQuote}
                 &rdquo;. The overall action is Confirmed, while unspecified details stay
                 Unclear.
@@ -889,7 +911,7 @@ export default function ReviewPage({
             </div>
 
             {selectedFinding?.evidence && (
-              <div className="mt-3 p-3 rounded-md bg-parchment/80 border border-umber/20 text-xs flex items-center justify-between gap-2">
+              <div className="mt-3 p-3 rounded-md bg-parchment/80 border border-umber/20 text-xs flex flex-wrap items-center justify-between gap-2">
                 <span className="text-plum font-medium truncate">
                   Tracing {selectedFinding.id}: &ldquo;{selectedFinding.evidence.quote}&rdquo;
                 </span>
@@ -907,7 +929,7 @@ export default function ReviewPage({
                 {liveResolvedCount} / {analysis.completeness.total_count} settled
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {liveCategories.map((cat) => (
                 <div
                   key={cat.category}
@@ -933,7 +955,7 @@ export default function ReviewPage({
 
         {/* RIGHT COLUMN: Unified Findings Workspace */}
         <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl flex flex-col overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-umber/15 bg-cream flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-umber/15 bg-cream flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
@@ -949,7 +971,7 @@ export default function ReviewPage({
                     key={tab.id}
                     type="button"
                     onClick={() => setFindingFilter(tab.id)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/40 ${
+                    className={`px-3 py-1.5 min-h-[36px] rounded-md text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                       active
                         ? 'bg-plum text-cream'
                         : 'bg-parchment/60 text-charcoal/80 hover:bg-parchment hover:text-plum'
@@ -965,12 +987,12 @@ export default function ReviewPage({
             </div>
           </div>
 
-          <div className="p-5 space-y-6 lg:max-h-[calc(100vh-19rem)] lg:overflow-y-auto editorial-scroll">
+          <div className="p-4 sm:p-5 space-y-6 lg:max-h-[calc(100vh-22rem)] lg:overflow-y-auto editorial-scroll">
             {showConfirmed && (
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-plum/20">
                   <div className="flex items-center gap-2">
-                    <CheckSquare className="w-4 h-4 text-plum" />
+                    <CheckSquare className="w-4 h-4 text-plum" aria-hidden="true" />
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-plum">
                       Confirmed{' '}
                       <span className="font-mono text-umber ml-1">
@@ -979,17 +1001,17 @@ export default function ReviewPage({
                     </h2>
                   </div>
                   <span className="text-[11px] text-charcoal/65">
-                    Verified in client text
+                    Quote + claim verified
                   </span>
                 </div>
 
                 {analysis.confirmed.length === 0 ? (
                   <p className="py-3 text-xs text-charcoal/65">
                     No explicit, unambiguous requirements could be verified with an exact
-                    quote.
+                    supporting quote.
                   </p>
                 ) : (
-                  <div className="mt-2 space-y-1.5">
+                  <div className="mt-2 space-y-2">
                     {analysis.confirmed.map((item) => {
                       const isSelected = selectedFindingId === item.id;
                       return (
@@ -998,14 +1020,14 @@ export default function ReviewPage({
                           id={`finding-${item.id}`}
                           type="button"
                           onClick={() => setSelectedFindingId(item.id)}
-                          className={`w-full text-left p-3.5 rounded-lg border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/40 ${
+                          className={`w-full text-left p-3.5 rounded-lg border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                             isSelected
                               ? 'bg-muted-rose/35 border-terracotta/40'
-                              : 'bg-transparent border-transparent hover:bg-parchment/60 hover:border-umber/15'
+                              : 'bg-parchment/20 border-umber/15 hover:bg-parchment/60'
                           }`}
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-medium text-plum">
+                            <span className="font-mono text-xs font-semibold text-plum">
                               {item.id}
                             </span>
                             <span className="text-sm font-semibold text-charcoal">
@@ -1019,17 +1041,24 @@ export default function ReviewPage({
                             </span>
                             <PriorityBadge priority={item.priority} />
                           </div>
-                          <p className="mt-1 text-xs text-charcoal/80">{item.description}</p>
+                          <p className="mt-1.5 text-xs text-charcoal/80 leading-relaxed">
+                            {item.description}
+                          </p>
                           {item.evidence && (
-                            <p className="mt-1 font-serif italic text-sm text-plum">
-                              &ldquo;{item.evidence.quote}&rdquo;
+                            <p className="mt-1.5 text-xs italic text-plum">
+                              Quote: &ldquo;{item.evidence.quote}&rdquo;
                             </p>
                           )}
-                          {isSelected && item.evidence?.verified && (
-                            <div className="mt-1.5 flex items-center gap-2 text-xs text-plum">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Highlighted on left &middot; Exact match</span>
-                              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-muted-rose text-charcoal">
+                          {item.evidence?.verified && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-plum">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                Quote verified &middot;{' '}
+                                {item.evidence.claim_supported !== false
+                                  ? 'Claim supported'
+                                  : 'Needs review'}
+                              </span>
+                              <span className="font-mono px-1.5 py-0.5 rounded bg-muted-rose/70 text-charcoal">
                                 chars {item.evidence.start}–{item.evidence.end}
                               </span>
                             </div>
@@ -1046,7 +1075,7 @@ export default function ReviewPage({
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-terracotta/25">
                   <div className="flex items-center gap-2">
-                    <HelpCircle className="w-4 h-4 text-terracotta" />
+                    <HelpCircle className="w-4 h-4 text-terracotta" aria-hidden="true" />
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-umber">
                       Unclear{' '}
                       <span className="font-mono text-umber ml-1">
@@ -1061,10 +1090,10 @@ export default function ReviewPage({
 
                 {unclearFindings.length === 0 ? (
                   <p className="py-3 text-xs text-charcoal/65">
-                    No ambiguous wording flagged.
+                    No ambiguous or unverified wording flagged.
                   </p>
                 ) : (
-                  <div className="mt-2 space-y-1.5">
+                  <div className="mt-2 space-y-2">
                     {unclearFindings.map((item) => {
                       const isSelected = selectedFindingId === item.id;
                       return (
@@ -1073,14 +1102,14 @@ export default function ReviewPage({
                           id={`finding-${item.id}`}
                           type="button"
                           onClick={() => setSelectedFindingId(item.id)}
-                          className={`w-full text-left p-3.5 rounded-lg border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/40 ${
+                          className={`w-full text-left p-3.5 rounded-lg border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                             isSelected
                               ? 'bg-muted-rose/35 border-terracotta/40'
-                              : 'bg-transparent border-transparent hover:bg-parchment/60 hover:border-umber/15'
+                              : 'bg-parchment/20 border-umber/15 hover:bg-parchment/60'
                           }`}
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-medium text-terracotta">
+                            <span className="font-mono text-xs font-semibold text-terracotta">
                               {item.id}
                             </span>
                             <span className="text-sm font-semibold text-charcoal">
@@ -1101,15 +1130,19 @@ export default function ReviewPage({
                             <PriorityBadge priority={item.priority} />
                             {item.downgraded && (
                               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-muted-rose/60 text-umber">
-                                <AlertTriangle className="w-3 h-3 text-terracotta" />
-                                Downgraded
+                                <AlertTriangle className="w-3 h-3 text-terracotta" aria-hidden="true" />
+                                {item.evidence?.verified
+                                  ? 'Quote found, claim unverified — downgraded'
+                                  : 'Quote unverified — downgraded'}
                               </span>
                             )}
                           </div>
-                          <p className="mt-1 text-xs text-charcoal/80">{item.description}</p>
+                          <p className="mt-1.5 text-xs text-charcoal/80 leading-relaxed">
+                            {item.description}
+                          </p>
                           {item.evidence && (
-                            <p className="mt-1 text-xs text-umber">
-                              <span className="font-serif italic text-sm text-charcoal">
+                            <p className="mt-1.5 text-xs text-umber">
+                              <span className="italic text-charcoal">
                                 &ldquo;{item.evidence.quote}&rdquo;
                               </span>
                               {item.reason && (
@@ -1118,7 +1151,7 @@ export default function ReviewPage({
                             </p>
                           )}
                           {!item.evidence && item.reason && (
-                            <p className="mt-1 text-xs text-terracotta">{item.reason}</p>
+                            <p className="mt-1.5 text-xs text-terracotta">{item.reason}</p>
                           )}
                           {item.resolved_by_user && item.user_answer && (
                             <p className="mt-1.5 text-xs text-plum font-medium">
@@ -1148,7 +1181,7 @@ export default function ReviewPage({
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-umber/25">
                   <div className="flex items-center gap-2">
-                    <SquareDashedBottom className="w-4 h-4 text-umber" />
+                    <SquareDashedBottom className="w-4 h-4 text-umber" aria-hidden="true" />
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-charcoal">
                       Missing{' '}
                       <span className="font-mono text-umber ml-1">
@@ -1163,7 +1196,7 @@ export default function ReviewPage({
 
                 {missingFindings.length === 0 ? (
                   <p className="py-3 text-xs text-charcoal/65">
-                    All decision checklist categories were addressed.
+                    All decision checklist slots were addressed.
                   </p>
                 ) : (
                   <div className="mt-2.5 space-y-2">
@@ -1199,7 +1232,9 @@ export default function ReviewPage({
                               : 'Nothing to quote'}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-charcoal/75">{item.description}</p>
+                        <p className="mt-1.5 text-xs text-charcoal/75 leading-relaxed">
+                          {item.description}
+                        </p>
                         {item.resolved_by_user && item.user_answer && (
                           <p className="mt-1.5 text-xs text-plum font-medium">
                             Confirmed answer: &ldquo;{item.user_answer}&rdquo;
@@ -1224,7 +1259,7 @@ export default function ReviewPage({
             )}
           </div>
 
-          <div className="px-5 py-3.5 border-t border-umber/15 bg-parchment/45 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-umber/15 bg-parchment/45 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-charcoal/75">
               {openQuestionsCount > 0
                 ? `${openQuestionsCount} clarification question(s) open`
@@ -1234,17 +1269,17 @@ export default function ReviewPage({
               <button
                 type="button"
                 onClick={onGoToQuestions}
-                className="px-3.5 py-2 rounded-md border border-plum/30 bg-cream hover:bg-parchment text-plum text-xs font-medium transition-colors"
+                className="px-3.5 py-2 min-h-[40px] rounded-md border border-plum/30 bg-cream hover:bg-parchment text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 Answer questions ({openQuestionsCount} open)
               </button>
               <button
                 type="button"
                 onClick={onGoToCopy}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <span>Continue to Final Brief</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Open Brief &amp; Checklist</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>

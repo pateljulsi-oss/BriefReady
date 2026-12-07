@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
-import AnalysisSubBar, { type ReviewTab } from './components/AnalysisSubBar';
-import HeaderStepper from './components/HeaderStepper';
+import PublicNavbar from './components/PublicNavbar';
+import WorkspaceHeader, { type WorkspaceTab } from './components/WorkspaceHeader';
 import CopyPage from './pages/CopyPage';
+import LandingPage from './pages/LandingPage';
 import PastePage, { SAMPLE_CLIENT_REQUEST } from './pages/PastePage';
 import ReviewPage from './pages/ReviewPage';
 import { analyzeRequestStream, ApiError } from './services/api';
 import type {
   AnalyzeResponse,
-  AppStep,
   BriefField,
   ClarificationQuestion,
   DeliverableItem,
@@ -36,8 +36,8 @@ function readStoredDraft(): SavedDraft | null {
 }
 
 export default function App() {
-  const [step, setStep] = useState<AppStep>('paste');
-  const [reviewTab, setReviewTab] = useState<ReviewTab>('findings');
+  const [view, setView] = useState<'home' | 'workspace'>('home');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('findings');
   const [requestText, setRequestText] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
@@ -92,8 +92,8 @@ export default function App() {
     setBriefFields(result.brief_fields);
     setDeliverables(result.deliverables);
     setHasUnsavedChanges(false);
-    setReviewTab('findings');
-    setStep('review');
+    setActiveTab('findings');
+    setView('workspace');
   };
 
   const handleAnalyze = async (useDemo = false, overrideText?: string) => {
@@ -269,8 +269,8 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const draft: SavedDraft = {
       savedAt: nowIso,
-      step,
-      reviewTab,
+      step: activeTab === 'brief' ? 'copy' : 'review',
+      reviewTab: activeTab,
       requestText,
       analysis: {
         ...analysis,
@@ -301,8 +301,8 @@ export default function App() {
     setAnswerDrafts({});
     setBriefFields(draft.briefFields);
     setDeliverables(draft.deliverables);
-    setReviewTab(draft.reviewTab);
-    setStep(draft.step === 'paste' ? 'review' : draft.step);
+    setActiveTab(draft.reviewTab);
+    setView('workspace');
     setHasUnsavedChanges(false);
     setErrorMessage(null);
   };
@@ -328,8 +328,8 @@ export default function App() {
     setRequestText('');
     setHasUnsavedChanges(false);
     setErrorMessage(null);
-    setReviewTab('findings');
-    setStep('paste');
+    setActiveTab('findings');
+    setView('workspace');
   };
 
   const handleNewRequestClick = () => {
@@ -340,59 +340,57 @@ export default function App() {
     }
   };
 
-  const handleSelectStep = (nextStep: AppStep) => {
-    if (nextStep !== 'paste' && !analysis) return;
-    setStep(nextStep);
-    if (nextStep === 'review' && reviewTab === 'brief') {
-      setReviewTab('findings');
-    } else if (nextStep === 'copy') {
-      setReviewTab('brief');
-    }
+  const handleOpenWorkspace = () => {
+    setView('workspace');
+    window.scrollTo({ top: 0 });
   };
 
-  const handleSelectSubTab = (tab: ReviewTab) => {
-    setReviewTab(tab);
-    if (tab === 'brief') {
-      setStep('copy');
-    } else {
-      setStep('review');
-    }
+  const handleGoHome = () => {
+    setView('home');
+    window.scrollTo({ top: 0 });
   };
 
   const openQuestions = questions.filter(
     (q) => getQuestionStatus(q) !== 'decision_confirmed'
   );
-  const highPriorityOpenCount = openQuestions.filter((q) => q.priority === 'high').length;
+
+  if (view === 'home') {
+    return (
+      <div className="min-h-screen bg-parchment text-charcoal flex flex-col">
+        <PublicNavbar
+          onOpenWorkspace={handleOpenWorkspace}
+          hasActiveAnalysis={analysis !== null}
+        />
+        <LandingPage
+          hasActiveAnalysis={analysis !== null}
+          savedDraftAt={savedDraftAt}
+          onOpenWorkspace={handleOpenWorkspace}
+          onResumeDraft={handleResumeSavedDraft}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-parchment text-charcoal flex flex-col">
-      <div className="sticky top-0 z-30">
-        <HeaderStepper
-          currentStep={step}
-          hasResult={analysis !== null}
-          isDemo={analysis?.is_demo ?? false}
-          modeLabel={analysis?.mode_label}
-          onSelectStep={handleSelectStep}
-          onNewRequest={handleNewRequestClick}
-        />
+      <WorkspaceHeader
+        analysis={analysis}
+        activeTab={activeTab}
+        confirmedCount={analysis?.confirmed.length ?? 0}
+        unclearCount={unclearFindings.length}
+        missingCount={missingFindings.length}
+        questionCount={questions.length}
+        openQuestionCount={openQuestions.length}
+        resolvedCategoryCount={liveCompleteness.resolvedCount}
+        hasUnsavedChanges={hasUnsavedChanges}
+        savedDraftAt={savedDraftAt}
+        onGoHome={handleGoHome}
+        onNewAnalysis={handleNewRequestClick}
+        onSaveDraft={handleSaveDraftInBrowser}
+        onSelectTab={setActiveTab}
+      />
 
-        {step !== 'paste' && analysis && (
-          <AnalysisSubBar
-            analysis={analysis}
-            activeTab={reviewTab}
-            questionCount={questions.length}
-            openQuestionCount={openQuestions.length}
-            highPriorityCount={highPriorityOpenCount}
-            resolvedCategoryCount={liveCompleteness.resolvedCount}
-            hasUnsavedChanges={hasUnsavedChanges}
-            savedDraftAt={savedDraftAt}
-            onSaveDraft={handleSaveDraftInBrowser}
-            onSelectTab={handleSelectSubTab}
-          />
-        )}
-      </div>
-
-      {step === 'paste' && (
+      {!analysis && (
         <PastePage
           requestText={requestText}
           isLoading={isLoading}
@@ -420,12 +418,12 @@ export default function App() {
         />
       )}
 
-      {step === 'review' && analysis && (
+      {analysis && activeTab !== 'brief' && (
         <ReviewPage
           analysis={analysis}
           unclearFindings={unclearFindings}
           missingFindings={missingFindings}
-          activeMode={reviewTab === 'questions' ? 'questions' : 'findings'}
+          activeMode={activeTab === 'questions' ? 'questions' : 'findings'}
           questions={questions}
           answerDrafts={answerDrafts}
           liveCategories={liveCompleteness.categories}
@@ -434,12 +432,12 @@ export default function App() {
           onUpdateQuestions={handleUpdateQuestions}
           onSubmitQuestionAnswer={handleSubmitQuestionAnswer}
           onReopenQuestion={handleReopenQuestion}
-          onGoToQuestions={() => handleSelectSubTab('questions')}
-          onGoToCopy={() => handleSelectSubTab('brief')}
+          onGoToQuestions={() => setActiveTab('questions')}
+          onGoToCopy={() => setActiveTab('brief')}
         />
       )}
 
-      {step === 'copy' && analysis && (
+      {analysis && activeTab === 'brief' && (
         <CopyPage
           analysis={analysis}
           briefFields={briefFields}
@@ -460,16 +458,16 @@ export default function App() {
           <div className="max-w-md w-full bg-cream border border-umber/30 rounded-xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2 text-plum">
-                <AlertTriangle className="w-5 h-5 text-terracotta shrink-0" />
+                <AlertTriangle className="w-5 h-5 text-terracotta shrink-0" aria-hidden="true" />
                 <h2 className="text-base font-semibold">Discard unsaved edits?</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setShowDiscardModal(false)}
-                className="text-umber hover:text-charcoal"
-                aria-label="Close"
+                className="p-1 text-umber hover:text-charcoal rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                aria-label="Close dialog"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
             <p className="text-xs text-charcoal/80 leading-relaxed">

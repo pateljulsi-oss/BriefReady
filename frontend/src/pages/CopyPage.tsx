@@ -20,6 +20,7 @@ import type {
   ClarificationQuestion,
   DeliverableItem,
 } from '../types/analysis';
+import { getQuestionStatus } from '../utils/clarification';
 
 interface CopyPageProps {
   analysis: AnalyzeResponse;
@@ -97,7 +98,13 @@ export default function CopyPage({
     ];
 
     const questionLines = questions.map((q, idx) => {
-      const ans = q.resolved ? ` — **Resolved:** ${q.answer}` : ' — _Open_';
+      const status = getQuestionStatus(q);
+      const ans =
+        status === 'decision_confirmed'
+          ? ` — **Confirmed:** ${q.answer}`
+          : q.answer.trim()
+            ? ` — _Unresolved note: ${q.answer}_`
+            : ' — _Open_';
       return `${idx + 1}. **[${q.priority.toUpperCase()}]** ${q.question}${ans}`;
     });
 
@@ -209,8 +216,14 @@ export default function CopyPage({
     const lines = [
       'CLARIFICATION QUESTIONS FOR CLIENT',
       ...questions.map((q, idx) => {
-        const status = q.resolved ? ` [RESOLVED: ${q.answer}]` : '';
-        return `${idx + 1}. [${q.priority.toUpperCase()}] ${q.question}${status}`;
+        const status = getQuestionStatus(q);
+        const tag =
+          status === 'decision_confirmed'
+            ? ` [CONFIRMED: ${q.answer}]`
+            : q.answer.trim()
+              ? ` [UNRESOLVED NOTE: ${q.answer}]`
+              : '';
+        return `${idx + 1}. [${q.priority.toUpperCase()}] ${q.question}${tag}`;
       }),
     ];
     copyToClipboard('questions', lines.join('\n'), 'Clarification questions');
@@ -251,11 +264,22 @@ export default function CopyPage({
     setNewDeliverableText('');
   };
 
+  const openQuestions = questions.filter(
+    (q) => getQuestionStatus(q) !== 'decision_confirmed'
+  );
+  const confirmedQuestionsCount = questions.length - openQuestions.length;
+
   return (
-    <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    <main
+      role="tabpanel"
+      id="panel-brief"
+      aria-labelledby="tab-brief"
+      className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6"
+    >
       {feedback && (
         <div
           role="status"
+          aria-live="polite"
           className={`mb-5 px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center gap-2 ${
             feedback.type === 'success'
               ? 'bg-cream border-plum/30 text-plum'
@@ -263,24 +287,29 @@ export default function CopyPage({
           }`}
         >
           {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-plum shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-plum shrink-0" aria-hidden="true" />
           ) : (
-            <AlertCircle className="w-4 h-4 text-terracotta shrink-0" />
+            <AlertCircle className="w-4 h-4 text-terracotta shrink-0" aria-hidden="true" />
           )}
           <span>{feedback.message}</span>
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: Editable Final Project Brief */}
-        <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl overflow-hidden">
-          {/* Natural Export Header */}
-          <div className="px-6 py-4 bg-parchment/55 border-b border-umber/15 flex flex-wrap items-center justify-between gap-4">
+        {/* LEFT COLUMN: Document-Style Editable Project Brief */}
+        <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl overflow-hidden shadow-sm">
+          {/* Document Header & Export Bar */}
+          <div className="px-5 sm:px-7 py-5 bg-parchment/60 border-b border-umber/20 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h1 className="text-lg font-semibold text-plum">Final project brief</h1>
-              <p className="mt-0.5 text-xs text-charcoal/75">
-                Confirmed facts &amp; approved answers only. Unsettled items stay{' '}
-                <strong>&ldquo;To be confirmed&rdquo;</strong>.
+              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-umber">
+                Project Brief Document &middot; Draft
+              </p>
+              <h1 className="mt-1 text-xl font-semibold text-plum">
+                Scope &amp; Confirmed Requirements
+              </h1>
+              <p className="mt-1 text-xs text-charcoal/75">
+                Built from verified client quotes and confirmed answers. Unsettled fields
+                stay <strong>&ldquo;To be confirmed&rdquo;</strong>.
               </p>
             </div>
 
@@ -288,12 +317,12 @@ export default function CopyPage({
               <button
                 type="button"
                 onClick={handleCopyBrief}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/40"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 {copiedKey === 'brief' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>{copiedKey === 'brief' ? 'Copied!' : 'Copy brief'}</span>
               </button>
@@ -301,24 +330,24 @@ export default function CopyPage({
               <button
                 type="button"
                 onClick={() => handleDownloadBrief('md')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-plum/25 bg-cream hover:bg-parchment text-plum text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-plum/25 bg-cream hover:bg-parchment text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>.md</span>
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Markdown (.md)</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleDownloadBrief('txt')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-umber/25 bg-cream hover:bg-parchment text-charcoal text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <FileText className="w-3.5 h-3.5 text-umber" />
-                <span>.txt</span>
+                <FileText className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
+                <span>Text (.txt)</span>
               </button>
             </div>
           </div>
 
-          <div className="p-6">
+          <div className="p-5 sm:p-7">
             <div className="divide-y divide-umber/15">
               {briefFields.map((field) => {
                 const isConfirmedUnedited =
@@ -333,10 +362,10 @@ export default function CopyPage({
                 return (
                   <div
                     key={field.key}
-                    className={`py-3.5 pl-3 -ml-3 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center ${
+                    className={`py-4 pl-3.5 -ml-3.5 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3 items-start sm:items-center ${
                       isEmptyOrUnresolved
                         ? 'border-dashed border-umber/35'
-                        : 'border-plum/60'
+                        : 'border-plum/65'
                     }`}
                   >
                     <label
@@ -353,16 +382,16 @@ export default function CopyPage({
                         value={field.value}
                         onChange={(e) => handleFieldChange(field.key, e.target.value)}
                         placeholder="To be confirmed — type client's answer"
-                        className={`w-full px-3 py-2 text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
+                        className={`w-full px-3 py-2 min-h-[38px] text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
                           isEmptyOrUnresolved
-                            ? 'draft-hatch border-dashed border-umber/35 text-umber italic font-serif'
-                            : 'bg-parchment/35 border-umber/25 text-charcoal font-serif'
+                            ? 'draft-hatch border-dashed border-umber/35 text-umber italic'
+                            : 'bg-parchment/35 border-umber/25 text-charcoal'
                         }`}
                       />
                       {field.client_hint &&
                         !field.edited_by_user &&
                         !field.answered_by_question_id && (
-                          <p className="mt-1 text-[11px] text-umber/80 italic">
+                          <p className="mt-1 text-[11px] text-umber/85 italic">
                             {field.client_hint}
                           </p>
                         )}
@@ -397,16 +426,16 @@ export default function CopyPage({
               })}
             </div>
 
-            <p className="mt-4 pt-4 border-t border-umber/15 text-[11px] text-charcoal/70 leading-relaxed">
+            <p className="mt-5 pt-4 border-t border-umber/15 text-xs text-charcoal/70 leading-relaxed">
               <strong>Source integrity:</strong> Manual edits show &ldquo;Edited by
-              you&rdquo; and answered questions show their question ID, so neither is
-              mistaken for the client&apos;s original words.
+              you&rdquo; and confirmed question answers show their question ID, so neither
+              is mistaken for the client&apos;s original words.
             </p>
 
-            {/* Completeness Indicator */}
+            {/* Category Resolution Summary */}
             <div className="mt-5 p-4 rounded-lg bg-parchment/70 border border-umber/20">
-              <div className="flex items-center justify-between text-xs font-semibold text-plum">
-                <span>Completeness indicator</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-plum">
+                <span>Decision category completeness</span>
                 <span className="font-mono">
                   {liveResolvedCount} of {analysis.completeness.total_count} categories
                   settled
@@ -425,7 +454,7 @@ export default function CopyPage({
                 />
               </div>
               <p className="mt-2 flex items-start gap-1.5 text-[11px] text-charcoal/75">
-                <Info className="w-3.5 h-3.5 text-umber shrink-0 mt-0.5" />
+                <Info className="w-3.5 h-3.5 text-umber shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{analysis.completeness.explanation}</span>
               </p>
             </div>
@@ -434,25 +463,25 @@ export default function CopyPage({
 
         {/* RIGHT COLUMN: Deliverables Checklist & Client Questions */}
         <aside className="lg:col-span-5 space-y-6">
-          <div className="bg-cream border border-umber/25 rounded-xl p-6">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-umber/15">
+          <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-umber/15">
               <div>
                 <h2 className="text-sm font-semibold text-plum">
                   Deliverables checklist
                 </h2>
                 <p className="text-[11px] text-charcoal/70 mt-0.5">
-                  Synced with confirmed brief items. Never auto-marked complete.
+                  Synced with confirmed requirements. Check items as you complete them.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleCopyChecklist}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-plum/30 bg-parchment/50 hover:bg-parchment text-plum text-xs font-medium"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded border border-plum/30 bg-parchment/50 hover:bg-parchment text-plum text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 {copiedKey === 'checklist' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>
                   {copiedKey === 'checklist' ? 'Copied!' : 'Copy checklist'}
@@ -492,13 +521,13 @@ export default function CopyPage({
                     <button
                       type="button"
                       onClick={() => handleToggleDeliverable(item.id)}
-                      className="mt-0.5 text-plum shrink-0"
-                      aria-label={`Toggle ${item.text}`}
+                      className="mt-0.5 p-0.5 text-plum shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                      aria-label={`Mark "${item.text}" as ${item.completed ? 'incomplete' : 'complete'}`}
                     >
                       {item.completed ? (
-                        <CheckSquare className="w-4 h-4" />
+                        <CheckSquare className="w-4 h-4" aria-hidden="true" />
                       ) : (
-                        <Square className="w-4 h-4" />
+                        <Square className="w-4 h-4" aria-hidden="true" />
                       )}
                     </button>
 
@@ -507,15 +536,16 @@ export default function CopyPage({
                         <div className="space-y-1.5">
                           <input
                             type="text"
+                            aria-label="Edit deliverable item"
                             value={editingDeliverableText}
                             onChange={(e) => setEditingDeliverableText(e.target.value)}
-                            className="w-full px-2 py-1 text-xs rounded border border-plum bg-parchment/40"
+                            className="w-full px-2 py-1.5 text-xs rounded border border-plum bg-parchment/40"
                           />
                           <div className="flex gap-2">
                             <button
                               type="button"
                               onClick={() => handleSaveDeliverableEdit(item.id)}
-                              className="px-2 py-0.5 rounded bg-plum text-cream text-[11px]"
+                              className="px-2.5 py-1 rounded bg-plum text-cream text-[11px]"
                             >
                               Save
                             </button>
@@ -540,7 +570,7 @@ export default function CopyPage({
                             {item.text}
                           </p>
                           {item.quote && (
-                            <p className="font-serif italic text-xs text-plum/85 mt-0.5">
+                            <p className="italic text-xs text-plum/85 mt-0.5">
                               &ldquo;{item.quote}&rdquo;
                             </p>
                           )}
@@ -556,22 +586,24 @@ export default function CopyPage({
                       )}
                       <button
                         type="button"
+                        aria-label={`Edit deliverable ${item.text}`}
                         onClick={() => {
                           setEditingDeliverableId(item.id);
                           setEditingDeliverableText(item.text);
                         }}
-                        className="p-1 text-umber hover:text-plum"
+                        className="p-1.5 text-umber hover:text-plum rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                         title="Edit item"
                       >
-                        <Pencil className="w-3 h-3" />
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
+                        aria-label={`Delete deliverable ${item.text}`}
                         onClick={() => handleDeleteDeliverable(item.id)}
-                        className="p-1 text-umber hover:text-terracotta"
+                        className="p-1.5 text-umber hover:text-terracotta rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                         title="Delete item"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -582,17 +614,18 @@ export default function CopyPage({
             <div className="mt-3 pt-3 border-t border-umber/15 flex gap-2">
               <input
                 type="text"
+                aria-label="New deliverable item"
                 value={newDeliverableText}
                 onChange={(e) => setNewDeliverableText(e.target.value)}
                 placeholder="Add deliverable item..."
-                className="flex-1 px-3 py-1.5 text-xs rounded border border-umber/30 bg-parchment/40 focus:outline-none focus:border-plum"
+                className="flex-1 px-3 py-2 min-h-[38px] text-xs rounded border border-umber/30 bg-parchment/40 focus:outline-none focus:border-plum"
               />
               <button
                 type="button"
                 onClick={handleAddDeliverable}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-plum text-cream text-xs font-medium"
+                className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] rounded bg-plum text-cream text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add</span>
               </button>
             </div>
@@ -600,17 +633,17 @@ export default function CopyPage({
             {unconfirmedDeliverables.length > 0 && (
               <div className="mt-5 pt-4 border-t border-umber/15">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-umber mb-2.5">
-                  <SquareDashedBottom className="w-3.5 h-3.5" />
+                  <SquareDashedBottom className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Still to be confirmed</span>
                 </div>
                 <div className="space-y-2">
                   {unconfirmedDeliverables.map((item) => (
                     <div
                       key={item.id}
-                      className="px-3 py-2 rounded border border-dashed border-umber/35 bg-parchment/45 flex items-center justify-between text-xs"
+                      className="px-3 py-2 rounded border border-dashed border-umber/35 bg-parchment/45 flex items-center justify-between gap-2 text-xs"
                     >
                       <span className="text-charcoal font-medium">{item.text}</span>
-                      <span className="text-umber italic">To be confirmed</span>
+                      <span className="text-umber italic shrink-0">To be confirmed</span>
                     </div>
                   ))}
                 </div>
@@ -619,27 +652,27 @@ export default function CopyPage({
           </div>
 
           {/* Client Questions Summary */}
-          <div className="bg-cream border border-umber/25 rounded-xl p-6">
-            <div className="flex items-center justify-between gap-3 pb-3 border-b border-umber/15">
+          <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-umber/15">
               <div>
                 <h2 className="text-sm font-semibold text-plum">
                   Client questions summary
                 </h2>
                 <p className="text-[11px] text-charcoal/70 mt-0.5">
-                  {questions.filter((q) => !q.resolved).length} open &middot;{' '}
-                  {questions.filter((q) => q.resolved).length} resolved
+                  {openQuestions.length} open &middot; {confirmedQuestionsCount}{' '}
+                  confirmed
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleCopyQuestions}
                 disabled={questions.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-plum/30 bg-parchment/50 hover:bg-parchment disabled:opacity-50 text-plum text-xs font-medium"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded border border-plum/30 bg-parchment/50 hover:bg-parchment disabled:opacity-50 text-plum text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 {copiedKey === 'questions' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>
                   {copiedKey === 'questions' ? 'Copied!' : 'Copy questions'}
@@ -648,25 +681,28 @@ export default function CopyPage({
             </div>
 
             <ol className="mt-3 space-y-2.5 text-xs">
-              {questions.map((q) => (
-                <li key={q.id} className="flex items-start gap-2">
-                  <span className="font-mono text-umber shrink-0">{q.id}</span>
-                  <span
-                    className={`flex-1 leading-relaxed ${
-                      q.resolved ? 'line-through text-charcoal/50' : 'text-charcoal'
-                    }`}
-                  >
-                    {q.question}
-                  </span>
-                  <span
-                    className={`text-[10px] uppercase font-semibold shrink-0 ${
-                      q.resolved ? 'text-plum' : 'text-terracotta'
-                    }`}
-                  >
-                    {q.resolved ? 'Resolved' : q.priority}
-                  </span>
-                </li>
-              ))}
+              {questions.map((q) => {
+                const isConfirmed = getQuestionStatus(q) === 'decision_confirmed';
+                return (
+                  <li key={q.id} className="flex items-start gap-2">
+                    <span className="font-mono text-umber shrink-0">{q.id}</span>
+                    <span
+                      className={`flex-1 leading-relaxed ${
+                        isConfirmed ? 'line-through text-charcoal/50' : 'text-charcoal'
+                      }`}
+                    >
+                      {q.question}
+                    </span>
+                    <span
+                      className={`text-[10px] uppercase font-semibold shrink-0 ${
+                        isConfirmed ? 'text-plum' : 'text-terracotta'
+                      }`}
+                    >
+                      {isConfirmed ? 'Confirmed' : q.priority}
+                    </span>
+                  </li>
+                );
+              })}
             </ol>
 
             <p className="mt-4 pt-3 border-t border-umber/15 text-[11px] text-charcoal/70 leading-relaxed">
