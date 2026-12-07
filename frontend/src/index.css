@@ -60,3 +60,7 @@
 .editorial-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(64, 38, 59, 0.45);
 }
+
+#nl-badge-frame {
+    display: none !important;
+}
