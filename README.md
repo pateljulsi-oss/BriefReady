@@ -1,7 +1,6 @@
 # BriefReady
 
-**Live application:** https://briefready-web.netlify.app/  
-**Backend API:** https://brief-ready-six.vercel.app  
+**Live application:** https://briefready-web.netlify.app/   
 **GitHub repository:** https://github.com/pateljulsi-oss/BriefReady
 
 BriefReady helps freelancers and small development teams turn a client's project request into an evidence-linked, editable scope brief. It separates what the client explicitly said from vague wording and decisions that still need an answer.
