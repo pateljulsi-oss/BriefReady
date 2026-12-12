@@ -1,9 +1,12 @@
 import {
   AlertCircle,
   ArrowRight,
+  CheckCircle2,
+  Circle,
   History,
   Loader2,
   Lock,
+  RotateCcw,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -13,12 +16,21 @@ export const SAMPLE_CLIENT_REQUEST =
 
 const MAX_CHARS = 6000;
 
+const STAGE_STEPS = [
+  { id: 'connecting', label: 'Request submitted' },
+  { id: 'preparing', label: 'Backend analysis started' },
+  { id: 'calling_model', label: 'AI extraction in progress' },
+  { id: 'verifying', label: 'Evidence verification & brief prep' },
+] as const;
+
 interface PastePageProps {
   requestText: string;
   isLoading: boolean;
+  progressStage?: string | null;
   progressMessage?: string | null;
   elapsedSeconds?: number;
   errorMessage: string | null;
+  lastWasDemo?: boolean;
   savedDraftAt?: string | null;
   onChangeText: (value: string) => void;
   onAnalyze: (useDemo?: boolean) => void;
@@ -33,9 +45,11 @@ interface PastePageProps {
 export default function PastePage({
   requestText,
   isLoading,
+  progressStage = null,
   progressMessage,
   elapsedSeconds = 0,
   errorMessage,
+  lastWasDemo = false,
   savedDraftAt,
   onChangeText,
   onAnalyze,
@@ -49,6 +63,11 @@ export default function PastePage({
   const charCount = requestText.length;
   const isOverLimit = charCount > MAX_CHARS;
   const isEmpty = requestText.trim().length === 0;
+
+  const activeStageIndex = Math.max(
+    0,
+    STAGE_STEPS.findIndex((s) => s.id === progressStage)
+  );
 
   return (
     <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
@@ -113,7 +132,10 @@ export default function PastePage({
           </div>
 
           <div className="p-5 sm:p-6">
-            <label htmlFor="client-request-input" className="block text-xs font-medium text-charcoal/80 mb-2">
+            <label
+              htmlFor="client-request-input"
+              className="block text-xs font-medium text-charcoal/80 mb-2"
+            >
               Client email, chat message, or project notes
             </label>
             <div className="border border-umber/25 rounded-lg bg-parchment/25 focus-within:border-plum focus-within:bg-cream focus-within:ring-2 focus-within:ring-plum/15 transition-all">
@@ -121,6 +143,7 @@ export default function PastePage({
                 id="client-request-input"
                 rows={10}
                 disabled={isLoading}
+                aria-invalid={isOverLimit}
                 value={requestText}
                 onChange={(e) => onChangeText(e.target.value)}
                 placeholder="Paste any client request (website, e-commerce store, booking system, dashboard, mobile app, internal tool)..."
@@ -128,44 +151,122 @@ export default function PastePage({
               />
             </div>
 
+            {isOverLimit && (
+              <p
+                role="alert"
+                className="mt-2.5 text-xs text-umber font-medium flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 text-terracotta shrink-0" aria-hidden="true" />
+                <span>
+                  Request exceeds the {MAX_CHARS.toLocaleString()}-character limit by{' '}
+                  {(charCount - MAX_CHARS).toLocaleString()} character(s). Shorten the
+                  message before analyzing.
+                </span>
+              </p>
+            )}
+
             {isLoading && (
               <div
                 role="status"
                 aria-live="polite"
-                className="mt-4 p-3.5 rounded-lg border border-plum/25 bg-parchment/70 flex items-center justify-between gap-3"
+                className="mt-4 p-4 rounded-lg border border-plum/25 bg-parchment/75 space-y-3"
               >
-                <div className="flex items-center gap-2.5 text-xs text-plum">
-                  <Loader2 className="w-4 h-4 animate-spin text-terracotta shrink-0" aria-hidden="true" />
-                  <div>
-                    <p className="font-semibold">
-                      {progressMessage || 'Analyzing request...'}
-                    </p>
-                    <p className="text-[11px] text-charcoal/75 mt-0.5">
-                      Elapsed: <span className="font-mono">{elapsedSeconds.toFixed(1)}s</span>{' '}
-                      &middot; Verifying verbatim quotes and claim support before display
-                    </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs text-plum">
+                    <Loader2
+                      className="w-4 h-4 animate-spin text-terracotta shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-semibold">
+                        {progressMessage || 'Analyzing request...'}
+                      </p>
+                      <p className="text-[11px] text-charcoal/75 mt-0.5">
+                        Elapsed: <span className="font-mono">{elapsedSeconds.toFixed(1)}s</span>{' '}
+                        &middot; Live backend status stream
+                      </p>
+                    </div>
                   </div>
+                  {onCancelAnalyze && (
+                    <button
+                      type="button"
+                      onClick={onCancelAnalyze}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Cancel</span>
+                    </button>
+                  )}
                 </div>
-                {onCancelAnalyze && (
-                  <button
-                    type="button"
-                    onClick={onCancelAnalyze}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded border border-umber/30 bg-cream hover:bg-parchment text-xs text-umber font-medium shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
-                  >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Cancel</span>
-                  </button>
-                )}
+
+                <ol className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-umber/15 text-[11px]">
+                  {STAGE_STEPS.map((step, idx) => {
+                    const isDone = idx < activeStageIndex;
+                    const isActive = idx === activeStageIndex;
+                    return (
+                      <li
+                        key={step.id}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded ${
+                          isActive
+                            ? 'bg-cream border border-plum/25 text-plum font-semibold'
+                            : isDone
+                              ? 'text-plum/85'
+                              : 'text-charcoal/55'
+                        }`}
+                      >
+                        {isDone ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-plum shrink-0" aria-hidden="true" />
+                        ) : isActive ? (
+                          <Loader2
+                            className="w-3.5 h-3.5 animate-spin text-terracotta shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-umber/40 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{step.label}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
             )}
 
             {errorMessage && (
               <div
                 role="alert"
-                className="mt-4 p-3.5 rounded-lg border border-terracotta/40 bg-muted-rose/35 text-charcoal text-sm flex items-start gap-2.5"
+                className="mt-4 p-4 rounded-lg border border-terracotta/40 bg-muted-rose/35 text-charcoal text-xs sm:text-sm space-y-3"
               >
-                <AlertCircle className="w-4 h-4 text-terracotta shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{errorMessage}</span>
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-terracotta shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p className="font-semibold text-plum">Analysis could not be completed</p>
+                    <p className="text-xs text-charcoal/85 leading-relaxed">{errorMessage}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  {!isEmpty && !isOverLimit && (
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => onAnalyze(lastWasDemo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded bg-plum hover:bg-plum/90 text-cream text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                  {!lastWasDemo && (
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => (onTryDemo ? onTryDemo() : onAnalyze(true))}
+                      className="px-3 py-1.5 min-h-[36px] rounded border border-plum/30 bg-cream hover:bg-parchment text-plum text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                    >
+                      Try Demo mode instead
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

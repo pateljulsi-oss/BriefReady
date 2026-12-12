@@ -1,7 +1,18 @@
-import type { AnalyzeResponse } from '../types/analysis';
+import type {
+  AnalyzeResponse,
+  BriefField,
+  ClarificationQuestion,
+  ClarifyEvaluateRequestPayload,
+  ClarifyEvaluateResponsePayload,
+  DeliverableItem,
+  Finding,
+} from '../types/analysis';
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+)
+  .trim()
+  .replace(/\/+$/, '');
 
 const REQUEST_TIMEOUT_MS = 30000;
 
@@ -14,6 +25,19 @@ export class ApiError extends Error {
     this.status = status;
     this.isCancelled = isCancelled;
   }
+}
+
+function buildUnreachableMessage(context: 'analyze' | 'pdf' = 'analyze'): string {
+  const isLocal =
+    API_BASE_URL.includes('127.0.0.1') || API_BASE_URL.includes('localhost');
+  if (context === 'pdf') {
+    return isLocal
+      ? `Cannot reach the BriefReady backend at ${API_BASE_URL} to generate the PDF. Ensure FastAPI is running in your Backend terminal.`
+      : `Cannot reach the BriefReady backend (${API_BASE_URL}) to generate the PDF. Please try again in a moment.`;
+  }
+  return isLocal
+    ? `Cannot reach the BriefReady backend server at ${API_BASE_URL}. Make sure FastAPI is running in your Backend terminal.`
+    : `Cannot reach the BriefReady backend server (${API_BASE_URL}). Please check your connection and try again, or use Demo mode.`;
 }
 
 export async function analyzeRequest(
@@ -51,10 +75,7 @@ export async function analyzeRequest(
         504
       );
     }
-    throw new ApiError(
-      'Cannot reach the BriefReady backend server at http://127.0.0.1:8000. Make sure FastAPI is running in your Backend terminal.',
-      0
-    );
+    throw new ApiError(buildUnreachableMessage('analyze'), 0);
   } finally {
     window.clearTimeout(timeoutId);
   }
@@ -115,41 +136,60 @@ export async function analyzeRequestStream(
     let buffer = '';
     let finalResult: AnalyzeResponse | null = null;
 
+    const processBlock = (block: string) => {
+      const dataLines = block
+        .split('\n')
+        .filter((line) => line.startsWith('data: '))
+        .map((line) => line.slice(6));
+
+      if (dataLines.length === 0) return;
+
+      let payload: {
+        type: 'progress' | 'complete' | 'error';
+        stage?: string;
+        message?: string;
+        result?: AnalyzeResponse;
+        status?: number;
+        detail?: string;
+      };
+      try {
+        payload = JSON.parse(dataLines.join('\n'));
+      } catch {
+        throw new ApiError(
+          'Received an unexpected response format from the BriefReady backend.',
+          502
+        );
+      }
+
+      if (payload.type === 'progress' && payload.message) {
+        onProgress(payload.stage ?? 'working', payload.message);
+      } else if (payload.type === 'error') {
+        throw new ApiError(
+          payload.detail || 'Analysis failed.',
+          payload.status ?? 502
+        );
+      } else if (payload.type === 'complete' && payload.result) {
+        finalResult = payload.result;
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
       const blocks = buffer.split('\n\n');
       buffer = blocks.pop() ?? '';
 
       for (const block of blocks) {
-        const dataLines = block
-          .split('\n')
-          .filter((line) => line.startsWith('data: '))
-          .map((line) => line.slice(6));
+        processBlock(block);
+      }
+    }
 
-        if (dataLines.length === 0) continue;
-
-        const payload = JSON.parse(dataLines.join('\n')) as {
-          type: 'progress' | 'complete' | 'error';
-          stage?: string;
-          message?: string;
-          result?: AnalyzeResponse;
-          status?: number;
-          detail?: string;
-        };
-
-        if (payload.type === 'progress' && payload.message) {
-          onProgress(payload.stage ?? 'working', payload.message);
-        } else if (payload.type === 'error') {
-          throw new ApiError(
-            payload.detail || 'Analysis failed.',
-            payload.status ?? 502
-          );
-        } else if (payload.type === 'complete' && payload.result) {
-          finalResult = payload.result;
-        }
+    buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+    if (buffer.trim()) {
+      for (const block of buffer.split('\n\n')) {
+        if (block.trim()) processBlock(block);
       }
     }
 
@@ -176,15 +216,95 @@ export async function analyzeRequestStream(
         504
       );
     }
-    throw new ApiError(
-      'Cannot reach the BriefReady backend server at http://127.0.0.1:8000. Make sure FastAPI is running in your Backend terminal.',
-      0
-    );
+    throw new ApiError(buildUnreachableMessage('analyze'), 0);
   } finally {
     window.clearTimeout(timeoutId);
     if (externalSignal) {
       externalSignal.removeEventListener('abort', onExternalAbort);
     }
+  }
+}
+
+export async function evaluateClarificationOnServer(
+  payload: ClarifyEvaluateRequestPayload
+): Promise<ClarifyEvaluateResponsePayload> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort('timeout'), 10000);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/clarify/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = 'Could not evaluate clarification response.';
+      try {
+        const errorData = (await response.json()) as { detail?: string };
+        if (errorData.detail) detail = errorData.detail;
+      } catch {
+        // Ignore non-JSON
+      }
+      throw new ApiError(detail, response.status);
+    }
+
+    return (await response.json()) as ClarifyEvaluateResponsePayload;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError('Backend clarification evaluator is unreachable.', 0);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export interface PdfExportPayload {
+  original_request: string;
+  mode_label: string;
+  resolved_count: number;
+  total_count: number;
+  version_label: string | null;
+  confirmed: Finding[];
+  unclear: Finding[];
+  missing: Finding[];
+  questions: ClarificationQuestion[];
+  brief_fields: BriefField[];
+  deliverables: DeliverableItem[];
+}
+
+export async function downloadBriefPdf(payload: PdfExportPayload): Promise<Blob> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort('timeout'), 20000);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/export/pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = 'Could not generate PDF brief.';
+      try {
+        const errorData = (await response.json()) as { detail?: string };
+        if (errorData.detail) detail = errorData.detail;
+      } catch {
+        // Ignore
+      }
+      throw new ApiError(detail, response.status);
+    }
+
+    return await response.blob();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('PDF export timed out. Please try again.', 504);
+    }
+    throw new ApiError(buildUnreachableMessage('pdf'), 0);
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 }
 

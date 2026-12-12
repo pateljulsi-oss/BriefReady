@@ -53,6 +53,14 @@ export interface VagueTermHit {
   clarification_needed: string;
 }
 
+export interface ClarificationHistoryEntry {
+  timestamp: string;
+  answer: string;
+  status: ClarificationStatus;
+  note?: string | null;
+  follow_up_question?: string | null;
+}
+
 export interface ClarificationQuestion {
   id: string;
   question: string;
@@ -64,6 +72,37 @@ export interface ClarificationQuestion {
   resolved: boolean;
   clarification_status?: ClarificationStatus;
   clarification_note?: string | null;
+  follow_up_question?: string | null;
+  is_incomplete?: boolean;
+  is_contradictory?: boolean;
+  parent_question_id?: string | null;
+  target_missing_parts?: string[];
+  unresolved_parts?: string[];
+  follow_up_seq?: number;
+  history?: ClarificationHistoryEntry[];
+}
+
+export interface ClarifyEvaluateRequestPayload {
+  question_id: string;
+  question: string;
+  category: DecisionCategory;
+  answer: string;
+  confirmed_items: string[];
+  confirmed_answers: Record<string, string>;
+  parent_question?: string | null;
+  parent_answer?: string | null;
+  target_missing_parts?: string[];
+}
+
+export interface ClarifyEvaluateResponsePayload {
+  status: ClarificationStatus;
+  can_confirm: boolean;
+  is_incomplete: boolean;
+  is_contradictory: boolean;
+  reason: string | null;
+  follow_up_question: string | null;
+  missing_parts: string[];
+  contradicts_with: string[];
 }
 
 export interface BriefField {
@@ -139,7 +178,33 @@ export interface AnalyzeResponse {
 
 export type AppStep = 'paste' | 'review' | 'copy';
 
+export interface VersionFieldDiff {
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface BriefVersionSnapshot {
+  id: string;
+  versionNumber: number;
+  label: string;
+  createdAt: string;
+  summary: string;
+  changedFields: VersionFieldDiff[];
+  resolvedCount: number;
+  totalCount: number;
+  projectId: string;
+  requestText: string;
+  analysis: AnalyzeResponse;
+  unclearFindings: Finding[];
+  missingFindings: Finding[];
+  questions: ClarificationQuestion[];
+  briefFields: BriefField[];
+  deliverables: DeliverableItem[];
+}
+
 export interface SavedDraft {
+  projectId: string;
   savedAt: string;
   step: AppStep;
   reviewTab: 'findings' | 'questions' | 'brief';
@@ -148,4 +213,23 @@ export interface SavedDraft {
   questions: ClarificationQuestion[];
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
+  versions: BriefVersionSnapshot[];
+}
+
+export interface ActiveWorkspaceSnapshot {
+  schemaVersion: 1;
+  projectId: string;
+  savedAt: string;
+  view: 'home' | 'workspace';
+  activeTab: 'findings' | 'questions' | 'brief';
+  requestText: string;
+  analysis: AnalyzeResponse | null;
+  unclearFindings: Finding[];
+  missingFindings: Finding[];
+  questions: ClarificationQuestion[];
+  answerDrafts: Record<string, string>;
+  briefFields: BriefField[];
+  deliverables: DeliverableItem[];
+  versions: BriefVersionSnapshot[];
+  hasUnsavedChanges: boolean;
 }

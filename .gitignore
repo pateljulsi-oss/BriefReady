@@ -1,6 +1,9 @@
 # Secrets & local environment
 .env
 backend/.env
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
 
 # Python
 backend/.venv/
@@ -9,10 +12,13 @@ backend/.venv/
 .pytest_cache/
 backend/.pytest_cache/
 
-# Node / React
+# Node / React / TypeScript build artifacts
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
+frontend/vite.config.js
+frontend/vite.config.d.ts
 
 # OS & editor junk
 .DS_Store

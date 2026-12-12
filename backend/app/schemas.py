@@ -102,6 +102,14 @@ class VagueTermHit(BaseModel):
     clarification_needed: str
 
 
+class ClarificationHistoryEntry(BaseModel):
+    timestamp: str
+    answer: str
+    status: ClarificationStatus
+    note: str | None = None
+    follow_up_question: str | None = None
+
+
 class ClarificationQuestion(BaseModel):
     id: str
     question: str
@@ -113,6 +121,37 @@ class ClarificationQuestion(BaseModel):
     resolved: bool = False
     clarification_status: ClarificationStatus = "awaiting_answer"
     clarification_note: str | None = None
+    follow_up_question: str | None = None
+    is_incomplete: bool = False
+    is_contradictory: bool = False
+    parent_question_id: str | None = None
+    target_missing_parts: list[str] = Field(default_factory=list)
+    unresolved_parts: list[str] = Field(default_factory=list)
+    follow_up_seq: int = 0
+    history: list[ClarificationHistoryEntry] = Field(default_factory=list)
+
+
+class ClarifyEvaluateRequest(BaseModel):
+    question_id: str = Field(..., min_length=1, max_length=40)
+    question: str = Field(..., min_length=1, max_length=600)
+    category: DecisionCategory
+    answer: str = Field(default="", max_length=2000)
+    confirmed_items: list[str] = Field(default_factory=list)
+    confirmed_answers: dict[str, str] = Field(default_factory=dict)
+    parent_question: str | None = None
+    parent_answer: str | None = None
+    target_missing_parts: list[str] = Field(default_factory=list)
+
+
+class ClarifyEvaluateResponse(BaseModel):
+    status: ClarificationStatus
+    can_confirm: bool
+    is_incomplete: bool = False
+    is_contradictory: bool = False
+    reason: str | None = None
+    follow_up_question: str | None = None
+    missing_parts: list[str] = Field(default_factory=list)
+    contradicts_with: list[str] = Field(default_factory=list)
 
 
 class BriefField(BaseModel):
@@ -124,6 +163,7 @@ class BriefField(BaseModel):
     asked_in_question_ids: list[str] = Field(default_factory=list)
     client_hint: str | None = None
     edited_by_user: bool = False
+    answered_by_question_id: str | None = None
 
 
 class DeliverableItem(BaseModel):
@@ -182,3 +222,17 @@ class AnalyzeResponse(BaseModel):
     completeness: CompletenessInfo
     evidence_stats: EvidenceStats
     timings: StageTimings | None = None
+
+
+class BriefExportRequest(BaseModel):
+    original_request: str = Field(..., min_length=1, max_length=20000)
+    mode_label: str = Field(default="BriefReady Analysis", max_length=120)
+    resolved_count: int = Field(default=0, ge=0, le=20)
+    total_count: int = Field(default=9, ge=1, le=20)
+    version_label: str | None = Field(default=None, max_length=40)
+    confirmed: list[Finding] = Field(default_factory=list, max_length=100)
+    unclear: list[Finding] = Field(default_factory=list, max_length=100)
+    missing: list[Finding] = Field(default_factory=list, max_length=100)
+    questions: list[ClarificationQuestion] = Field(default_factory=list, max_length=100)
+    brief_fields: list[BriefField] = Field(default_factory=list, max_length=30)
+    deliverables: list[DeliverableItem] = Field(default_factory=list, max_length=100)

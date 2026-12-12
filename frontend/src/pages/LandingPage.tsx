@@ -51,25 +51,25 @@ const WORKFLOW_STEPS = [
     step: '02',
     title: 'Analyse requirements & evidence',
     description:
-      'Gemini extracts structured items while Python verifies verbatim quotes and semantic claim support.',
+      'Gemini extracts structured items while Python checks verbatim quotes, polarity, and claim support.',
   },
   {
     step: '03',
     title: 'Review Confirmed, Unclear & Missing',
     description:
-      'Click any finding to highlight its exact phrase inside the original unmodified request.',
+      'Items with verifiable evidence highlight their exact phrase in the original request; unsupported items are downgraded to Unclear with a reason.',
   },
   {
     step: '04',
-    title: 'Answer clarification questions',
+    title: 'Clarify & catch contradictions',
     description:
-      'Save unresolved notes safely or confirm settled client answers without risking false confirmations.',
+      'Keep human confirmation distinct from AI extraction, flag incomplete or conflicting replies, and generate follow-ups.',
   },
   {
     step: '05',
-    title: 'Generate brief & deliverables checklist',
+    title: 'Export PDF & track versions',
     description:
-      'Produce an editable brief with explicit "To be confirmed" fields and export to clipboard, Markdown, or TXT.',
+      'Produce an editable brief with "To be confirmed" fields, track meaningful versions, and export server-verified PDF, Markdown, or TXT.',
   },
 ];
 
@@ -78,19 +78,19 @@ const IMPLEMENTED_FEATURES = [
     icon: FileSearch,
     title: 'Evidence-backed extraction',
     description:
-      'Every Confirmed and Unclear item links back to exact character offsets in the original client request.',
+      'Items with verifiable evidence display exact source quotes and offsets; unsupported findings are downgraded to Unclear with an explanation.',
   },
   {
     icon: CheckSquare,
     title: 'Three-way classification',
     description:
-      'Separates explicit Confirmed facts from subjective Unclear wording and unaddressed Missing decisions.',
+      'Separates Confirmed facts from subjective Unclear wording, downgraded claims, and unaddressed Missing decisions.',
   },
   {
     icon: ShieldCheck,
-    title: 'Quote & claim-support checks',
+    title: 'Quote, claim & negation checks',
     description:
-      'Deterministic Python rules verify both that a quote exists and that it actually supports the extracted claim.',
+      'Deterministic Python rules check quotes, title/description support, exclusions, and contradictory statements.',
   },
   {
     icon: ListChecks,
@@ -100,9 +100,9 @@ const IMPLEMENTED_FEATURES = [
   },
   {
     icon: MessageSquareMore,
-    title: 'Four-state clarification workflow',
+    title: 'Clarification intelligence',
     description:
-      'Distinguishes awaiting answers, unresolved notes, items needing clarification, and confirmed decisions.',
+      'Tracks 4 states, catches incomplete or conflicting replies, suggests follow-ups, and logs answer history.',
   },
   {
     icon: ClipboardCheck,
@@ -114,13 +114,13 @@ const IMPLEMENTED_FEATURES = [
     icon: CheckCircle2,
     title: 'Synced deliverables checklist',
     description:
-      'Builds checkable deliverables strictly from confirmed requirements and tracks completion progress.',
+      'Builds checkable deliverables from confirmed requirements and lets you manage custom deliverable items.',
   },
   {
     icon: Download,
-    title: 'Copy, export & local drafts',
+    title: 'PDF, Markdown & version history',
     description:
-      'Copy formatted sections, download .md or .txt files, and optionally save drafts locally in your browser.',
+      'Download a server-revalidated multi-page PDF, export .md/.txt, and inspect or restore browser-local brief versions.',
   },
 ];
 
@@ -148,8 +148,8 @@ export default function LandingPage({
 
               <p className="text-base sm:text-[17px] text-charcoal/80 leading-relaxed max-w-xl">
                 BriefReady converts vague client requests into evidence-backed project
-                scopes. Every confirmed requirement traces directly to the client’s own
-                words, while every gap stays transparently marked{' '}
+                scopes. Confirmed requirements trace directly to verifiable client
+                wording, while every unresolved decision stays transparently marked{' '}
                 <strong className="font-semibold text-plum">To be confirmed</strong>.
               </p>
 
@@ -233,7 +233,7 @@ export default function LandingPage({
                     </div>
 
                     <div className="p-3 rounded-lg border border-terracotta/30 bg-muted-rose/20">
-                      <span className="inline-block text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-cream border border-terracotta/40 text-terracotta">
+                      <span className="inline-block text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-cream border border-terracotta/40 text-umber">
                         Unclear
                       </span>
                       <p className="mt-2 font-semibold text-charcoal">
@@ -260,7 +260,7 @@ export default function LandingPage({
                   <div className="pt-2 border-t border-umber/15 flex items-center justify-between text-xs text-umber">
                     <span>No payment or page count invented</span>
                     <span className="font-mono text-[11px] text-plum font-medium">
-                      Quotes verified verbatim
+                      Confirmed quotes verified verbatim
                     </span>
                   </div>
                 </div>
@@ -437,28 +437,28 @@ export default function LandingPage({
                     <CheckCircle2 className="w-4 h-4 text-plum shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
                       Requires verbatim quote verification and claim-support checks for
-                      every Confirmed item.
+                      Confirmed items, and explains when evidence cannot be verified.
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-plum shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Flags vague words and checks independent missing-decision slots across
-                      9 categories.
+                      Downgrades unsupported findings to Unclear and checks independent
+                      missing-decision slots across 9 categories.
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-plum shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Keeps every unsettled decision explicitly labeled{' '}
+                      Keeps every unresolved decision visible and labeled{' '}
                       <strong>&ldquo;To be confirmed&rdquo;</strong> in the brief.
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-plum shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Separates unresolved client notes from explicitly confirmed
-                      decisions.
+                      Keeps human confirmation distinct from AI extraction and exports
+                      server-revalidated PDF briefs with browser-local version tracking.
                     </span>
                   </li>
                 </ul>
@@ -535,8 +535,8 @@ export default function LandingPage({
 
         <div className="border-t border-umber/15">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-umber">
-            <span>&copy; 2026 BriefReady &middot; MIT License</span>
-            <span>Stateless processing &middot; Browser-local draft saving only</span>
+            <span>&copy; 2026 BriefReady &middot; TEAM ELVORA &middot; MIT License</span>
+            <span>Stateless backend &middot; Browser-local draft &amp; version history</span>
           </div>
         </div>
       </footer>

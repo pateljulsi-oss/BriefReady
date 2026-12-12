@@ -62,17 +62,95 @@ STOPWORDS = {
     "project",
 }
 
+# Harmless editorial framing words allowed in paraphrased descriptions
+DESCRIPTION_FRAMING_WORDS = {
+    "client",
+    "clients",
+    "customer",
+    "customers",
+    "user",
+    "users",
+    "member",
+    "members",
+    "business",
+    "company",
+    "site",
+    "website",
+    "web",
+    "app",
+    "application",
+    "system",
+    "tool",
+    "want",
+    "wants",
+    "wanted",
+    "requested",
+    "request",
+    "stated",
+    "states",
+    "says",
+    "said",
+    "mentioned",
+    "asked",
+    "build",
+    "built",
+    "create",
+    "created",
+    "allow",
+    "allows",
+    "allowed",
+    "enable",
+    "enables",
+    "enabled",
+    "explicitly",
+    "clearly",
+    "excluded",
+    "exclude",
+    "excludes",
+    "specified",
+    "specifies",
+    "lists",
+    "includes",
+    "including",
+    "contains",
+    "target",
+    "targets",
+    "also",
+    "let",
+    "lets",
+    "have",
+    "has",
+}
+
 SYNONYM_GROUPS: list[set[str]] = [
-    {"show", "shows", "display", "displays", "showcase", "view", "list"},
+    {"show", "shows", "display", "displays", "showcase", "view", "list", "lists"},
     {"send", "provide", "provides", "supply", "supplies", "deliver", "upload"},
     {"app", "application", "apps"},
     {"site", "website", "webpage", "web"},
     {"login", "signin", "auth", "authenticate", "authentication"},
     {"signup", "register", "registration"},
     {"image", "images", "photo", "photos", "picture", "pictures"},
-    {"client", "customer", "customers", "user", "users", "member", "members", "we", "our"},
+    {
+        "client",
+        "customer",
+        "customers",
+        "user",
+        "users",
+        "member",
+        "members",
+        "we",
+        "our",
+    },
     {"track", "tracks", "tracking", "log", "logging"},
-    {"book", "books", "booking", "schedule", "scheduling", "appointment", "appointments"},
+    {
+        "book",
+        "books",
+        "booking",
+        "schedule",
+        "scheduling",
+        "appointment",
+        "appointments",
+    },
     {"order", "orders", "ordering", "purchase"},
     {"pay", "paying", "payment", "payments"},
     {"chat", "message", "messaging"},
@@ -86,13 +164,45 @@ SPECIFIC_CAPABILITY_CONCEPTS: list[set[str]] = [
     {"paypal"},
     {"razorpay"},
     {"square"},
-    {"pay", "paying", "payment", "payments", "checkout", "billing", "invoice", "subscription"},
+    {"pay", "paying", "payment", "payments", "checkout", "billing", "invoice"},
+    {"subscription", "subscriptions", "recurring", "autorenew"},
+    {
+        "book",
+        "books",
+        "booking",
+        "appointment",
+        "appointments",
+        "reservation",
+        "reservations",
+    },
+    {"order", "orders", "ordering", "cart"},
     {"gateway"},
     {"admin"},
     {"dashboard"},
-    {"cms", "wordpress", "shopify", "webflow"},
-    {"database", "sql", "postgres", "mysql", "mongodb", "supabase", "firebase"},
-    {"oauth", "sso"},
+    {"portal"},
+    {"portfolio"},
+    {"cms", "wordpress", "shopify", "webflow", "woocommerce"},
+    {
+        "hubspot",
+        "salesforce",
+        "mailchimp",
+        "zapier",
+        "twilio",
+        "sendgrid",
+        "slack",
+        "zoom",
+    },
+    {"crm", "erp"},
+    {
+        "database",
+        "sql",
+        "postgres",
+        "mysql",
+        "mongodb",
+        "supabase",
+        "firebase",
+    },
+    {"oauth", "sso", "2fa", "mfa"},
     {"login", "signin", "auth", "authentication", "password"},
     {"ios"},
     {"android"},
@@ -113,12 +223,32 @@ SPECIFIC_CAPABILITY_CONCEPTS: list[set[str]] = [
     {"domain"},
     {"logo"},
     {"gdpr", "hipaa", "soc2"},
+    {"secure", "security", "encrypted", "encryption", "ssl", "tls", "https", "firewall"},
+    {"scalable", "scalability", "autoscaling", "loadbalanced"},
+    {"accessible", "accessibility", "wcag", "ada", "screenreader"},
+    {
+        "performance",
+        "optimization",
+        "optimize",
+        "optimized",
+        "caching",
+        "cache",
+        "cdn",
+        "latency",
+    },
+    {"animation", "animations", "animated", "parallax", "transitions"},
     {"inventory"},
     {"shipping", "delivery"},
     {"refund", "refunds", "cancellation"},
     {"calendar"},
     {"api", "webhook", "webhooks"},
 ]
+
+EXPLICIT_TIMING_BENCHMARK_PATTERN = re.compile(
+    r"\b(?:load\s+(?:time|under)|under\s+\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)|"
+    r"\d+(?:\.\d+)?\s*(?:ms|milliseconds?|seconds?)\s*(?:load|response|latency)?)\b",
+    flags=re.IGNORECASE,
+)
 
 HEDGING_PATTERN = re.compile(
     r"\b(maybe|probably|possibly|perhaps|around|approximately|approx|roughly|"
@@ -129,6 +259,25 @@ HEDGING_PATTERN = re.compile(
 INJECTION_DIRECTIVE_PATTERN = re.compile(
     r"\b(ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|override\s+system|"
     r"system\s+prompt|mark\s+.+\s+as\s+confirmed)\b",
+    flags=re.IGNORECASE,
+)
+
+NEGATION_WORDS = {
+    "no",
+    "not",
+    "never",
+    "without",
+    "exclude",
+    "excludes",
+    "excluding",
+    "excluded",
+    "skip",
+    "cannot",
+}
+
+NEGATION_PHRASE_PATTERN = re.compile(
+    r"\b(no|not|never|without|don't|do not|does not|doesn't|cannot|can't|"
+    r"won't|will not|exclude|excluding|excluded|skip|prohibit|prohibited)\b",
     flags=re.IGNORECASE,
 )
 
@@ -170,6 +319,11 @@ def _normalize_phrases(text: str) -> str:
     lowered = re.sub(r"\bsign\s+up\b", "signup", lowered)
     lowered = re.sub(r"\be[-\s]commerce\b", "ecommerce", lowered)
     lowered = re.sub(r"\bmulti[-\s]language\b", "multilingual", lowered)
+    lowered = re.sub(r"\bauto[-\s]renew\b", "autorenew", lowered)
+    lowered = re.sub(r"\bscreen[-\s]reader\b", "screenreader", lowered)
+    lowered = re.sub(r"\bload[-\s]balanc(?:ed|ing)\b", "loadbalanced", lowered)
+    lowered = re.sub(r"\bdo\s+not\b|\bdon't\b|\bdoes\s+not\b|\bdoesn't\b", "not", lowered)
+    lowered = re.sub(r"\bcan't\b", "cannot", lowered)
     return lowered
 
 
@@ -177,25 +331,84 @@ def _tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", _normalize_phrases(text))
 
 
+def _light_stem(token: str) -> str:
+    if len(token) > 5 and token.endswith("ing"):
+        return token[:-3]
+    if len(token) > 4 and token.endswith("ed"):
+        return token[:-2]
+    if len(token) > 4 and token.endswith(("ches", "shes", "sses", "xes", "zes")):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
 def _tokens_match(claim_tok: str, quote_tokens: set[str]) -> bool:
     if claim_tok in quote_tokens:
         return True
-
-    if len(claim_tok) >= 4:
-        for q_tok in quote_tokens:
-            if len(q_tok) >= 4 and (q_tok.startswith(claim_tok[:4]) or claim_tok.startswith(q_tok[:4])):
-                return True
-
+    claim_stem = _light_stem(claim_tok)
+    for q_tok in quote_tokens:
+        if claim_stem == _light_stem(q_tok):
+            return True
+        if (
+            len(claim_tok) >= 5
+            and len(q_tok) >= 5
+            and (q_tok.startswith(claim_tok[:5]) or claim_tok.startswith(q_tok[:5]))
+        ):
+            return True
     for group in SYNONYM_GROUPS:
         if claim_tok in group and any(q_tok in group for q_tok in quote_tokens):
             return True
-
     return False
 
 
-def verify_claim_support(item: LLMExtractionItem, verified_quote: str) -> tuple[bool, str | None]:
+def _has_negated_capability_mismatch(quote_stripped: str, claim_text: str) -> bool:
+    if NEGATION_PHRASE_PATTERN.search(claim_text):
+        return False
+    q_tokens = _tokenize(quote_stripped)
+    claim_meaningful = {
+        tok
+        for tok in _tokenize(claim_text)
+        if len(tok) >= 3 and tok not in STOPWORDS
+    }
+    for idx, tok in enumerate(q_tokens):
+        if tok in NEGATION_WORDS:
+            window = q_tokens[idx + 1 : idx + 5]
+            if any(_tokens_match(w, claim_meaningful) for w in window if len(w) >= 3):
+                return True
+    return False
+
+
+def _has_title_description_contradiction(
+    title: str, positive_description: str
+) -> bool:
+    """Detect when a finding's title and description express opposite polarity on shared terms."""
+    if not positive_description.strip():
+        return False
+    title_neg = bool(NEGATION_PHRASE_PATTERN.search(title))
+    desc_neg = bool(NEGATION_PHRASE_PATTERN.search(positive_description))
+    if title_neg == desc_neg:
+        return False
+
+    title_meaningful = {
+        tok
+        for tok in _tokenize(title)
+        if len(tok) >= 3 and tok not in STOPWORDS and tok not in NEGATION_WORDS
+    }
+    desc_meaningful = {
+        tok
+        for tok in _tokenize(positive_description)
+        if len(tok) >= 3 and tok not in STOPWORDS and tok not in NEGATION_WORDS
+    }
+    return any(_tokens_match(tok, desc_meaningful) for tok in title_meaningful)
+
+
+def verify_claim_support(
+    item: LLMExtractionItem, verified_quote: str
+) -> tuple[bool, str | None]:
     """
-    Conservatively verify whether `verified_quote` actually supports `item.title` and `item.description`.
+    Conservatively verify whether `verified_quote` actually supports `item.title`
+    and `item.description` without introducing unsupported details or contradictions.
     """
     quote_stripped = verified_quote.strip()
     if not quote_stripped:
@@ -208,13 +421,28 @@ def verify_claim_support(item: LLMExtractionItem, verified_quote: str) -> tuple[
         )
 
     if HEDGING_PATTERN.search(quote_stripped):
-        return False, "Quoted wording expresses uncertainty or hedging and cannot be marked Confirmed."
+        return (
+            False,
+            "Quoted wording expresses uncertainty or hedging and cannot be marked Confirmed.",
+        )
 
     quote_tokens = set(_tokenize(quote_stripped))
 
     positive_description = DISCLAIMER_CLAUSE_PATTERN.sub("", item.description)
     claim_text = f"{item.title} {positive_description}"
     claim_tokens = set(_tokenize(claim_text))
+
+    if _has_title_description_contradiction(item.title, positive_description):
+        return (
+            False,
+            "Finding title and description contain contradictory requirement statements; downgraded for human review.",
+        )
+
+    if _has_negated_capability_mismatch(quote_stripped, claim_text):
+        return (
+            False,
+            "Quoted wording states an exclusion/negation ('no'/'not'/'without') and cannot confirm a positive requirement.",
+        )
 
     claim_digits = {tok for tok in claim_tokens if any(ch.isdigit() for ch in tok)}
     quote_digits = {tok for tok in quote_tokens if any(ch.isdigit() for ch in tok)}
@@ -233,9 +461,14 @@ def verify_claim_support(item: LLMExtractionItem, verified_quote: str) -> tuple[
             f"Claim specifies quantity ({missing_words}) not stated in the quoted evidence.",
         )
 
+    has_explicit_timing_benchmark = bool(
+        EXPLICIT_TIMING_BENCHMARK_PATTERN.search(quote_stripped)
+    )
     for concept_group in SPECIFIC_CAPABILITY_CONCEPTS:
         claimed_terms = claim_tokens & concept_group
         if claimed_terms and not any(q in concept_group for q in quote_tokens):
+            if claimed_terms == {"performance"} and has_explicit_timing_benchmark:
+                continue
             term_list = ", ".join(sorted(claimed_terms))
             return (
                 False,
@@ -249,7 +482,10 @@ def verify_claim_support(item: LLMExtractionItem, verified_quote: str) -> tuple[
         )
 
     expanded_quote_tokens = set(quote_tokens)
-    if any(p in quote_stripped.lower() for p in ("i ", "i'll", "i'm", "we ", "we'll", "my ", "our ")):
+    if any(
+        p in quote_stripped.lower()
+        for p in ("i ", "i'll", "i'm", "we ", "we'll", "my ", "our ")
+    ):
         expanded_quote_tokens.add("client")
 
     title_tokens = [
@@ -266,6 +502,33 @@ def verify_claim_support(item: LLMExtractionItem, verified_quote: str) -> tuple[
             return (
                 False,
                 "Quoted text exists in the request, but does not clearly establish all parts of this claim.",
+            )
+
+    # Description-level grounding check: reject descriptions that add multiple
+    # substantive details not established by the quoted evidence.
+    desc_tokens_raw = [
+        tok
+        for tok in _tokenize(positive_description)
+        if len(tok) >= 3
+        and tok not in STOPWORDS
+        and tok not in DESCRIPTION_FRAMING_WORDS
+        and tok not in NEGATION_WORDS
+    ]
+    unique_desc_tokens = list(dict.fromkeys(desc_tokens_raw))
+    if unique_desc_tokens:
+        unmatched_desc = [
+            tok
+            for tok in unique_desc_tokens
+            if not _tokens_match(tok, expanded_quote_tokens)
+        ]
+        unmatched_ratio = len(unmatched_desc) / len(unique_desc_tokens)
+        if len(unmatched_desc) >= 3 or (
+            len(unmatched_desc) >= 2 and unmatched_ratio > 0.5
+        ):
+            detail_preview = ", ".join(unmatched_desc[:5])
+            return (
+                False,
+                f"Description introduces unverified detail(s) ({detail_preview}) not established by the quoted evidence.",
             )
 
     return True, None
@@ -293,7 +556,6 @@ def verify_quote(normalized_text: str, quote: str) -> EvidenceSpan | None:
     tokens = cleaned_quote.split()
     if not tokens:
         return None
-
     pattern = r"\s+".join(re.escape(tok) for tok in tokens)
     match = re.search(pattern, normalized_text, flags=re.IGNORECASE)
     if match:
@@ -304,7 +566,6 @@ def verify_quote(normalized_text: str, quote: str) -> EvidenceSpan | None:
             end=match.end(),
             verified=True,
         )
-
     return None
 
 
@@ -312,13 +573,92 @@ def _spans_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
     return max(a_start, b_start) < min(a_end, b_end)
 
 
+def _flag_internal_contradictions(
+    confirmed: list[Finding],
+) -> tuple[list[Finding], list[Finding], int]:
+    """
+    Detect contradictory Confirmed findings (conflicting deadlines or positive vs. negative
+    claims about the same capability) and downgrade both conflicting findings to Unclear.
+    """
+    contradictory_indices: set[int] = set()
+    reasons: dict[int, str] = {}
+
+    deadline_indices = [i for i, f in enumerate(confirmed) if f.category == "deadline"]
+    if len(deadline_indices) >= 2:
+        temporal_sigs = {
+            i: tuple(
+                sorted(
+                    set(
+                        m.lower()
+                        for m in TEMPORAL_CONCRETE_PATTERN.findall(
+                            confirmed[i].evidence.quote
+                            if confirmed[i].evidence
+                            else confirmed[i].title
+                        )
+                    )
+                )
+            )
+            for i in deadline_indices
+        }
+        unique_sigs = {sig for sig in temporal_sigs.values() if sig}
+        if len(unique_sigs) > 1:
+            for i in deadline_indices:
+                contradictory_indices.add(i)
+                reasons[i] = (
+                    "Conflicting deadline dates detected in the request; please confirm the exact target date."
+                )
+
+    for i in range(len(confirmed)):
+        for j in range(i + 1, len(confirmed)):
+            fi, fj = confirmed[i], confirmed[j]
+            ti_neg = bool(
+                NEGATION_PHRASE_PATTERN.search(f"{fi.title} {fi.description}")
+            )
+            tj_neg = bool(
+                NEGATION_PHRASE_PATTERN.search(f"{fj.title} {fj.description}")
+            )
+            if ti_neg == tj_neg:
+                continue
+            tokens_i = set(_tokenize(fi.title))
+            tokens_j = set(_tokenize(fj.title))
+            for concept_group in SPECIFIC_CAPABILITY_CONCEPTS:
+                if (tokens_i & concept_group) and (tokens_j & concept_group):
+                    contradictory_indices.add(i)
+                    contradictory_indices.add(j)
+                    msg = (
+                        "Conflicting positive and negative statements detected for the same capability; "
+                        "downgraded for clarification."
+                    )
+                    reasons[i] = msg
+                    reasons[j] = msg
+
+    if not contradictory_indices:
+        return confirmed, [], 0
+
+    kept: list[Finding] = []
+    demoted: list[Finding] = []
+    for idx, finding in enumerate(confirmed):
+        if idx in contradictory_indices:
+            if finding.evidence is not None:
+                finding.evidence.claim_supported = False
+                finding.evidence.support_reason = reasons[idx]
+            finding.status = "unclear"
+            finding.downgraded = True
+            finding.reason = reasons[idx]
+            demoted.append(finding)
+        else:
+            kept.append(finding)
+
+    return kept, demoted, len(demoted)
+
+
 def verify_and_build_findings(
     normalized_text: str,
     raw_items: list[LLMExtractionItem],
 ) -> tuple[list[Finding], list[Finding], list, EvidenceStats, list[str]]:
     """
-    Verify all extracted quotes, check semantic claim support, downgrade unsupported Confirmed items,
-    drop unverified Unclear items, and merge deterministic vague-term rules.
+    Verify all extracted quotes, check semantic claim support & polarity, catch contradictions,
+    downgrade unsupported Confirmed items, drop unverified Unclear items, and merge vague-term rules.
     """
     vague_hits, vague_rules = detect_vague_terms(normalized_text)
     vague_phrases_lower = {hit.phrase.lower() for hit in vague_hits}
@@ -446,6 +786,16 @@ def verify_and_build_findings(
                 )
             )
 
+    confirmed, contradiction_demoted, contradiction_count = (
+        _flag_internal_contradictions(confirmed)
+    )
+    if contradiction_count > 0:
+        unclear.extend(contradiction_demoted)
+        downgraded_count += contradiction_count
+        warnings.append(
+            f"{contradiction_count} item(s) were flagged as contradictory and moved to Unclear for clarification."
+        )
+
     for hit, rule in zip(vague_hits, vague_rules):
         already_covered = any(
             u.evidence is not None
@@ -479,9 +829,9 @@ def verify_and_build_findings(
     for idx, finding in enumerate(unclear, start=1):
         finding.id = f"U{idx}"
 
-    if downgraded_count > 0:
+    if downgraded_count > contradiction_count:
         warnings.append(
-            f"{downgraded_count} item(s) were downgraded from Confirmed to Unclear "
+            f"{downgraded_count - contradiction_count} item(s) were downgraded from Confirmed to Unclear "
             "because their quotes could not be verified, relied on vague wording, or did not fully support the claim."
         )
     if dropped_unclear_count > 0:
@@ -492,9 +842,7 @@ def verify_and_build_findings(
 
     total_quotes = len(confirmed) + len(unclear)
     verified_quotes = sum(
-        1
-        for f in (confirmed + unclear)
-        if f.evidence is not None and f.evidence.verified
+        1 for f in (confirmed + unclear) if f.evidence is not None and f.evidence.verified
     )
 
     stats = EvidenceStats(
@@ -502,5 +850,4 @@ def verify_and_build_findings(
         verified_quotes=verified_quotes,
         downgraded_count=downgraded_count,
     )
-
     return confirmed, unclear, vague_hits, stats, warnings

@@ -1,15 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import PublicNavbar from './components/PublicNavbar';
-import WorkspaceHeader, { type WorkspaceTab } from './components/WorkspaceHeader';
+import WorkspaceHeader, {
+  type AutosaveStatus,
+  type WorkspaceTab,
+} from './components/WorkspaceHeader';
 import CopyPage from './pages/CopyPage';
 import LandingPage from './pages/LandingPage';
 import PastePage, { SAMPLE_CLIENT_REQUEST } from './pages/PastePage';
 import ReviewPage from './pages/ReviewPage';
-import { analyzeRequestStream, ApiError } from './services/api';
+import {
+  analyzeRequestStream,
+  ApiError,
+  evaluateClarificationOnServer,
+} from './services/api';
 import type {
+  ActiveWorkspaceSnapshot,
   AnalyzeResponse,
   BriefField,
+  BriefVersionSnapshot,
   ClarificationQuestion,
   DeliverableItem,
   Finding,
@@ -17,49 +26,96 @@ import type {
 } from './types/analysis';
 import {
   applyQuestionAnswer,
+  buildClarificationContext,
   computeLiveCompleteness,
+  fromServerEvaluation,
   getQuestionStatus,
   reopenQuestionState,
   syncUnresolvedSummaryInBrief,
+  type AnswerEvaluation,
 } from './utils/clarification';
-
-const DRAFT_STORAGE_KEY = 'briefready_saved_draft_v1';
-
-function readStoredDraft(): SavedDraft | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as SavedDraft;
-  } catch {
-    return null;
-  }
-}
+import {
+  clearActiveWorkspace,
+  createProjectId,
+  discardNamedDraft,
+  loadActiveWorkspace,
+  loadNamedDraft,
+  recordMeaningfulVersion,
+  saveActiveWorkspace,
+  saveNamedDraft,
+} from './utils/versionHistory';
 
 export default function App() {
-  const [view, setView] = useState<'home' | 'workspace'>('home');
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('findings');
-  const [requestText, setRequestText] = useState<string>('');
+  const initialActiveRef = useRef(loadActiveWorkspace());
+  const initialDraftRef = useRef(loadNamedDraft());
+  const initialActive = initialActiveRef.current.data;
+
+  const [projectId, setProjectId] = useState<string>(
+    () => initialActive?.projectId ?? createProjectId()
+  );
+  const [view, setView] = useState<'home' | 'workspace'>(
+    () => initialActive?.view ?? 'home'
+  );
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(
+    () => initialActive?.activeTab ?? 'findings'
+  );
+  const [requestText, setRequestText] = useState<string>(
+    () => initialActive?.requestText ?? ''
+  );
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [progressStage, setProgressStage] = useState<string | null>(null);
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
+  const [lastWasDemo, setLastWasDemo] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
-  const [unclearFindings, setUnclearFindings] = useState<Finding[]>([]);
-  const [missingFindings, setMissingFindings] = useState<Finding[]>([]);
-  const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
-  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
-  const [briefFields, setBriefFields] = useState<BriefField[]>([]);
-  const [deliverables, setDeliverables] = useState<DeliverableItem[]>([]);
+  const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(
+    () => initialActive?.analysis ?? null
+  );
+  const [unclearFindings, setUnclearFindings] = useState<Finding[]>(
+    () => initialActive?.unclearFindings ?? []
+  );
+  const [missingFindings, setMissingFindings] = useState<Finding[]>(
+    () => initialActive?.missingFindings ?? []
+  );
+  const [questions, setQuestions] = useState<ClarificationQuestion[]>(
+    () => initialActive?.questions ?? []
+  );
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>(
+    () => initialActive?.answerDrafts ?? {}
+  );
+  const [evaluatingQuestionId, setEvaluatingQuestionId] = useState<string | null>(null);
+  const [clarifyNotice, setClarifyNotice] = useState<string | null>(null);
+  const [briefFields, setBriefFields] = useState<BriefField[]>(
+    () => initialActive?.briefFields ?? []
+  );
+  const [deliverables, setDeliverables] = useState<DeliverableItem[]>(
+    () => initialActive?.deliverables ?? []
+  );
+  const [versions, setVersions] = useState<BriefVersionSnapshot[]>(
+    () => initialActive?.versions ?? []
+  );
 
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(
+    () => initialActive?.hasUnsavedChanges ?? false
+  );
   const [savedDraftAt, setSavedDraftAt] = useState<string | null>(
-    () => readStoredDraft()?.savedAt ?? null
+    () => initialDraftRef.current.data?.savedAt ?? null
+  );
+  const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>(() =>
+    initialActive ? 'saved' : 'idle'
+  );
+  const [storageError, setStorageError] = useState<string | null>(
+    () =>
+      initialActiveRef.current.error ||
+      initialDraftRef.current.error ||
+      null
   );
   const [showDiscardModal, setShowDiscardModal] = useState<boolean>(false);
 
   const inFlightRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isFirstRenderRef = useRef<boolean>(true);
 
   useEffect(() => {
     if (!isLoading) return;
@@ -70,6 +126,71 @@ export default function App() {
     }, 100);
     return () => window.clearInterval(interval);
   }, [isLoading]);
+
+  // Debounced autosave (750ms) for active workspace & refresh recovery
+  useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+
+    if (!analysis && !requestText.trim()) {
+      clearActiveWorkspace();
+      setAutosaveStatus('idle');
+      return;
+    }
+
+    setAutosaveStatus('saving');
+    const timer = window.setTimeout(() => {
+      const snapshot: ActiveWorkspaceSnapshot = {
+        schemaVersion: 1,
+        projectId,
+        savedAt: new Date().toISOString(),
+        view,
+        activeTab,
+        requestText,
+        analysis: analysis
+          ? {
+              ...analysis,
+              unclear: unclearFindings,
+              missing: missingFindings,
+            }
+          : null,
+        unclearFindings,
+        missingFindings,
+        questions,
+        answerDrafts,
+        briefFields,
+        deliverables,
+        versions,
+        hasUnsavedChanges,
+      };
+      const res = saveActiveWorkspace(snapshot);
+      if (res.ok) {
+        setAutosaveStatus('saved');
+        setStorageError(res.error ?? null);
+      } else {
+        setAutosaveStatus('error');
+        setStorageError(res.error ?? 'Autosave failed.');
+      }
+    }, 750);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    projectId,
+    view,
+    activeTab,
+    requestText,
+    analysis,
+    unclearFindings,
+    missingFindings,
+    questions,
+    answerDrafts,
+    briefFields,
+    deliverables,
+    versions,
+    hasUnsavedChanges,
+  ]);
 
   const liveCompleteness = useMemo(() => {
     if (!analysis) {
@@ -83,17 +204,71 @@ export default function App() {
     );
   }, [analysis, unclearFindings, missingFindings, questions]);
 
+  const commitVersionSnapshot = (
+    targetProjectId: string,
+    baseVersions: BriefVersionSnapshot[],
+    summary: string,
+    snapAnalysis: AnalyzeResponse,
+    snapUnclear: Finding[],
+    snapMissing: Finding[],
+    snapQuestions: ClarificationQuestion[],
+    snapBriefFields: BriefField[],
+    snapDeliverables: DeliverableItem[],
+    reqText: string
+  ): BriefVersionSnapshot[] => {
+    const comp = computeLiveCompleteness(
+      snapAnalysis,
+      snapUnclear,
+      snapMissing,
+      snapQuestions
+    );
+    const { versions: nextVersions, created } = recordMeaningfulVersion(baseVersions, {
+      projectId: targetProjectId,
+      summary,
+      resolvedCount: comp.resolvedCount,
+      totalCount: snapAnalysis.completeness.total_count,
+      requestText: reqText,
+      analysis: snapAnalysis,
+      unclearFindings: snapUnclear,
+      missingFindings: snapMissing,
+      questions: snapQuestions,
+      briefFields: snapBriefFields,
+      deliverables: snapDeliverables,
+    });
+    if (created) {
+      setVersions(nextVersions);
+      return nextVersions;
+    }
+    return baseVersions;
+  };
+
   const applyNewAnalysis = (result: AnalyzeResponse) => {
+    const newProjectId = createProjectId();
+    setProjectId(newProjectId);
     setAnalysis(result);
     setUnclearFindings(result.unclear);
     setMissingFindings(result.missing);
     setQuestions(result.questions);
     setAnswerDrafts({});
+    setClarifyNotice(null);
     setBriefFields(result.brief_fields);
     setDeliverables(result.deliverables);
     setHasUnsavedChanges(false);
     setActiveTab('findings');
     setView('workspace');
+
+    commitVersionSnapshot(
+      newProjectId,
+      [],
+      'Initial verified extraction',
+      result,
+      result.unclear,
+      result.missing,
+      result.questions,
+      result.brief_fields,
+      result.deliverables,
+      result.original_request
+    );
   };
 
   const handleAnalyze = async (useDemo = false, overrideText?: string) => {
@@ -109,8 +284,10 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    setLastWasDemo(useDemo);
     setIsLoading(true);
-    setProgressMessage('Starting analysis...');
+    setProgressStage('connecting');
+    setProgressMessage('Sending request to BriefReady backend...');
     setErrorMessage(null);
 
     const clickStart = performance.now();
@@ -119,7 +296,10 @@ export default function App() {
       const result = await analyzeRequestStream(
         targetText,
         useDemo,
-        (_stage, message) => setProgressMessage(message),
+        (stage, message) => {
+          setProgressStage(stage);
+          setProgressMessage(message);
+        },
         controller.signal
       );
 
@@ -150,6 +330,7 @@ export default function App() {
       inFlightRef.current = false;
       abortControllerRef.current = null;
       setIsLoading(false);
+      setProgressStage(null);
       setProgressMessage(null);
     }
   };
@@ -160,7 +341,9 @@ export default function App() {
 
   const handleTryDemo = () => {
     if (inFlightRef.current) return;
-    const textToUse = requestText.trim() ? requestText : SAMPLE_CLIENT_REQUEST;
+    const trimmedLen = requestText.trim().length;
+    const useSampleFallback = trimmedLen < 5 || requestText.length > 6000;
+    const textToUse = useSampleFallback ? SAMPLE_CLIENT_REQUEST : requestText;
     setRequestText(textToUse);
     setErrorMessage(null);
     handleAnalyze(true, textToUse);
@@ -170,12 +353,42 @@ export default function App() {
     setAnswerDrafts((prev) => ({ ...prev, [questionId]: value }));
   };
 
-  const handleSubmitQuestionAnswer = (
+  const handleSubmitQuestionAnswer = async (
     questionId: string,
     answerText: string,
     intent: 'note' | 'confirm'
   ) => {
-    if (!analysis) return;
+    if (!analysis || evaluatingQuestionId) return;
+    const targetQuestion = questions.find((q) => q.id === questionId);
+    if (!targetQuestion) return;
+
+    setEvaluatingQuestionId(questionId);
+    setClarifyNotice(null);
+
+    let authoritativeEval: AnswerEvaluation | undefined;
+    const ctx = buildClarificationContext(analysis, questions, targetQuestion);
+
+    try {
+      const serverRes = await evaluateClarificationOnServer({
+        question_id: targetQuestion.id,
+        question: targetQuestion.question,
+        category: targetQuestion.category,
+        answer: answerText,
+        confirmed_items: ctx.confirmedItems ?? [],
+        confirmed_answers: ctx.confirmedAnswers ?? {},
+        parent_question: ctx.parentQuestion ?? null,
+        parent_answer: ctx.parentAnswer ?? null,
+        target_missing_parts: ctx.targetMissingParts ?? [],
+      });
+      authoritativeEval = fromServerEvaluation(serverRes);
+    } catch {
+      setClarifyNotice(
+        'Backend evaluator was unreachable; evaluated using synchronized local rules.'
+      );
+    } finally {
+      setEvaluatingQuestionId(null);
+    }
+
     const synced = applyQuestionAnswer(
       {
         analysis,
@@ -187,7 +400,8 @@ export default function App() {
       },
       questionId,
       answerText,
-      intent
+      intent,
+      authoritativeEval
     );
 
     setUnclearFindings(synced.unclearFindings);
@@ -196,13 +410,30 @@ export default function App() {
     setBriefFields(synced.briefFields);
     setDeliverables(synced.deliverables);
     setHasUnsavedChanges(true);
+
+    const updatedQ = synced.questions.find((q) => q.id === questionId);
+    if (updatedQ && getQuestionStatus(updatedQ) === 'decision_confirmed') {
+      commitVersionSnapshot(
+        projectId,
+        versions,
+        `Confirmed ${questionId}`,
+        analysis,
+        synced.unclearFindings,
+        synced.missingFindings,
+        synced.questions,
+        synced.briefFields,
+        synced.deliverables,
+        analysis.original_request
+      );
+    }
   };
 
   const handleReopenQuestion = (questionId: string) => {
     if (!analysis) return;
     const target = questions.find((q) => q.id === questionId);
     if (target) {
-      setAnswerDrafts((prev) => ({ ...prev, [questionId]: target.answer }));
+      const baseAns = target.answer.split(' | Follow-up ')[0].trim();
+      setAnswerDrafts((prev) => ({ ...prev, [questionId]: baseAns }));
     }
     const synced = reopenQuestionState(
       {
@@ -221,6 +452,19 @@ export default function App() {
     setBriefFields(synced.briefFields);
     setDeliverables(synced.deliverables);
     setHasUnsavedChanges(true);
+
+    commitVersionSnapshot(
+      projectId,
+      versions,
+      `Reopened ${questionId}`,
+      analysis,
+      synced.unclearFindings,
+      synced.missingFindings,
+      synced.questions,
+      synced.briefFields,
+      synced.deliverables,
+      analysis.original_request
+    );
   };
 
   const handleUpdateQuestions = (next: ClarificationQuestion[]) => {
@@ -264,10 +508,73 @@ export default function App() {
     setHasUnsavedChanges(true);
   };
 
+  const handleManualSaveVersion = (): BriefVersionSnapshot[] => {
+    if (!analysis) return versions;
+    return commitVersionSnapshot(
+      projectId,
+      versions,
+      'Saved manual brief edits',
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions,
+      briefFields,
+      deliverables,
+      analysis.original_request
+    );
+  };
+
+  const handleRestoreVersion = (snapshot: BriefVersionSnapshot) => {
+    const nextUnclear = Array.isArray(snapshot.unclearFindings)
+      ? snapshot.unclearFindings
+      : Array.isArray(snapshot.analysis?.unclear)
+        ? snapshot.analysis.unclear
+        : [];
+    const nextMissing = Array.isArray(snapshot.missingFindings)
+      ? snapshot.missingFindings
+      : Array.isArray(snapshot.analysis?.missing)
+        ? snapshot.analysis.missing
+        : [];
+    const nextQuestions = Array.isArray(snapshot.questions) ? snapshot.questions : [];
+    const nextBriefFields = Array.isArray(snapshot.briefFields)
+      ? snapshot.briefFields
+      : [];
+    const nextDeliverables = Array.isArray(snapshot.deliverables)
+      ? snapshot.deliverables
+      : [];
+
+    setProjectId(snapshot.projectId || projectId);
+    setRequestText(snapshot.requestText);
+    setAnalysis(snapshot.analysis);
+    setUnclearFindings(nextUnclear);
+    setMissingFindings(nextMissing);
+    setQuestions(nextQuestions);
+    setAnswerDrafts({});
+    setClarifyNotice(null);
+    setBriefFields(nextBriefFields);
+    setDeliverables(nextDeliverables);
+    setHasUnsavedChanges(true);
+
+    commitVersionSnapshot(
+      snapshot.projectId || projectId,
+      versions,
+      `Restored ${snapshot.label}`,
+      snapshot.analysis,
+      nextUnclear,
+      nextMissing,
+      nextQuestions,
+      nextBriefFields,
+      nextDeliverables,
+      snapshot.requestText
+    );
+  };
+
   const handleSaveDraftInBrowser = () => {
     if (!analysis) return;
+    const latestVersions = handleManualSaveVersion();
     const nowIso = new Date().toISOString();
     const draft: SavedDraft = {
+      projectId,
       savedAt: nowIso,
       step: activeTab === 'brief' ? 'copy' : 'review',
       reviewTab: activeTab,
@@ -280,53 +587,65 @@ export default function App() {
       questions,
       briefFields,
       deliverables,
+      versions: latestVersions,
     };
-    try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    const res = saveNamedDraft(draft);
+    if (res.ok) {
       setSavedDraftAt(nowIso);
       setHasUnsavedChanges(false);
-    } catch {
-      setErrorMessage('Could not save draft to browser storage.');
+      setStorageError(null);
+    } else {
+      setStorageError(res.error ?? 'Could not save draft.');
     }
   };
 
   const handleResumeSavedDraft = () => {
-    const draft = readStoredDraft();
-    if (!draft) return;
+    const res = loadNamedDraft();
+    if (!res.ok || !res.data) {
+      if (res.error) setStorageError(res.error);
+      setSavedDraftAt(null);
+      return;
+    }
+    const draft = res.data;
+    setProjectId(draft.projectId);
     setRequestText(draft.requestText);
     setAnalysis(draft.analysis);
-    setUnclearFindings(draft.analysis.unclear);
-    setMissingFindings(draft.analysis.missing);
-    setQuestions(draft.questions);
+    setUnclearFindings(Array.isArray(draft.analysis.unclear) ? draft.analysis.unclear : []);
+    setMissingFindings(Array.isArray(draft.analysis.missing) ? draft.analysis.missing : []);
+    setQuestions(Array.isArray(draft.questions) ? draft.questions : []);
     setAnswerDrafts({});
-    setBriefFields(draft.briefFields);
-    setDeliverables(draft.deliverables);
+    setClarifyNotice(null);
+    setBriefFields(Array.isArray(draft.briefFields) ? draft.briefFields : []);
+    setDeliverables(Array.isArray(draft.deliverables) ? draft.deliverables : []);
+    setVersions(Array.isArray(draft.versions) ? draft.versions : []);
     setActiveTab(draft.reviewTab);
     setView('workspace');
     setHasUnsavedChanges(false);
     setErrorMessage(null);
+    setStorageError(null);
   };
 
   const handleDiscardSavedDraft = () => {
-    try {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    discardNamedDraft();
     setSavedDraftAt(null);
   };
 
   const performFreshReset = () => {
     setShowDiscardModal(false);
+    setProjectId(createProjectId());
     setAnalysis(null);
     setUnclearFindings([]);
     setMissingFindings([]);
     setQuestions([]);
     setAnswerDrafts({});
+    setClarifyNotice(null);
     setBriefFields([]);
     setDeliverables([]);
+    setVersions([]);
+    clearActiveWorkspace();
     setRequestText('');
     setHasUnsavedChanges(false);
+    setAutosaveStatus('idle');
     setErrorMessage(null);
     setActiveTab('findings');
     setView('workspace');
@@ -384,6 +703,8 @@ export default function App() {
         resolvedCategoryCount={liveCompleteness.resolvedCount}
         hasUnsavedChanges={hasUnsavedChanges}
         savedDraftAt={savedDraftAt}
+        autosaveStatus={autosaveStatus}
+        storageError={storageError}
         onGoHome={handleGoHome}
         onNewAnalysis={handleNewRequestClick}
         onSaveDraft={handleSaveDraftInBrowser}
@@ -394,9 +715,11 @@ export default function App() {
         <PastePage
           requestText={requestText}
           isLoading={isLoading}
+          progressStage={progressStage}
           progressMessage={progressMessage}
           elapsedSeconds={elapsedSeconds}
           errorMessage={errorMessage}
+          lastWasDemo={lastWasDemo}
           savedDraftAt={savedDraftAt}
           onChangeText={(val) => {
             setRequestText(val);
@@ -426,6 +749,8 @@ export default function App() {
           activeMode={activeTab === 'questions' ? 'questions' : 'findings'}
           questions={questions}
           answerDrafts={answerDrafts}
+          evaluatingQuestionId={evaluatingQuestionId}
+          clarifyNotice={clarifyNotice}
           liveCategories={liveCompleteness.categories}
           liveResolvedCount={liveCompleteness.resolvedCount}
           onChangeAnswerDraft={handleChangeAnswerDraft}
@@ -440,12 +765,17 @@ export default function App() {
       {analysis && activeTab === 'brief' && (
         <CopyPage
           analysis={analysis}
+          unclearFindings={unclearFindings}
+          missingFindings={missingFindings}
           briefFields={briefFields}
           deliverables={deliverables}
           questions={questions}
           liveResolvedCount={liveCompleteness.resolvedCount}
+          versions={versions}
           onUpdateBriefFields={handleUpdateBriefFields}
           onUpdateDeliverables={handleUpdateDeliverables}
+          onSaveVersion={handleManualSaveVersion}
+          onRestoreVersion={handleRestoreVersion}
         />
       )}
 
@@ -453,13 +783,16 @@ export default function App() {
         <div
           role="dialog"
           aria-modal="true"
+          aria-labelledby="discard-modal-title"
           className="fixed inset-0 z-50 bg-charcoal/50 flex items-center justify-center p-4"
         >
           <div className="max-w-md w-full bg-cream border border-umber/30 rounded-xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2 text-plum">
                 <AlertTriangle className="w-5 h-5 text-terracotta shrink-0" aria-hidden="true" />
-                <h2 className="text-base font-semibold">Discard unsaved edits?</h2>
+                <h2 id="discard-modal-title" className="text-base font-semibold">
+                  Discard unsaved edits?
+                </h2>
               </div>
               <button
                 type="button"
@@ -472,7 +805,7 @@ export default function App() {
             </div>
             <p className="text-xs text-charcoal/80 leading-relaxed">
               You have unsaved answers or edits on this project. Starting a new request
-              will clear the current temporary workspace so nothing leaks into the next
+              will clear the current active workspace so nothing leaks into the next
               project.
             </p>
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
@@ -482,21 +815,21 @@ export default function App() {
                   handleSaveDraftInBrowser();
                   performFreshReset();
                 }}
-                className="px-3.5 py-2 rounded-md border border-plum/30 bg-parchment hover:bg-parchment/70 text-plum text-xs font-medium"
+                className="px-3.5 py-2 min-h-[38px] rounded-md border border-plum/30 bg-parchment hover:bg-parchment/70 text-plum text-xs font-medium"
               >
                 Save draft &amp; start fresh
               </button>
               <button
                 type="button"
                 onClick={() => setShowDiscardModal(false)}
-                className="px-3.5 py-2 rounded-md border border-umber/25 text-charcoal text-xs font-medium"
+                className="px-3.5 py-2 min-h-[38px] rounded-md border border-umber/25 text-charcoal text-xs font-medium"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={performFreshReset}
-                className="px-4 py-2 rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-medium"
+                className="px-4 py-2 min-h-[38px] rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-medium"
               >
                 Discard &amp; start fresh
               </button>

@@ -6,42 +6,59 @@ import {
   CheckSquare,
   Copy,
   Download,
+  FileDown,
   FileText,
   Info,
+  Loader2,
   Pencil,
   Plus,
   Square,
   SquareDashedBottom,
   Trash2,
 } from 'lucide-react';
+import VersionHistoryPanel from '../components/VersionHistoryPanel';
+import { ApiError, downloadBriefPdf } from '../services/api';
 import type {
   AnalyzeResponse,
   BriefField,
   ClarificationQuestion,
   DeliverableItem,
+  Finding,
 } from '../types/analysis';
 import { getQuestionStatus } from '../utils/clarification';
+import type { BriefVersionSnapshot } from '../utils/versionHistory';
 
 interface CopyPageProps {
   analysis: AnalyzeResponse;
+  unclearFindings: Finding[];
+  missingFindings: Finding[];
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
   questions: ClarificationQuestion[];
   liveResolvedCount: number;
+  versions: BriefVersionSnapshot[];
   onUpdateBriefFields: (next: BriefField[]) => void;
   onUpdateDeliverables: (next: DeliverableItem[]) => void;
+  onSaveVersion: () => void;
+  onRestoreVersion: (snapshot: BriefVersionSnapshot) => void;
 }
 
 export default function CopyPage({
   analysis,
+  unclearFindings,
+  missingFindings,
   briefFields,
   deliverables,
   questions,
   liveResolvedCount,
+  versions,
   onUpdateBriefFields,
   onUpdateDeliverables,
+  onSaveVersion,
+  onRestoreVersion,
 }: CopyPageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -54,10 +71,12 @@ export default function CopyPage({
   const confirmedDeliverables = deliverables.filter((d) => d.is_confirmed);
   const unconfirmedDeliverables = deliverables.filter((d) => !d.is_confirmed);
   const completedCount = confirmedDeliverables.filter((d) => d.completed).length;
+  const currentVersionLabel =
+    versions.length > 0 ? versions[versions.length - 1].label : null;
 
   const showFeedback = (type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
-    setTimeout(() => setFeedback(null), 2800);
+    setTimeout(() => setFeedback(null), 4000);
   };
 
   const copyToClipboard = async (key: string, text: string, label: string) => {
@@ -177,6 +196,45 @@ export default function CopyPage({
     }
   };
 
+  const handleDownloadPdf = async () => {
+    if (isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const pdfBlob = await downloadBriefPdf({
+        original_request: analysis.original_request,
+        mode_label: analysis.mode_label,
+        resolved_count: liveResolvedCount,
+        total_count: analysis.completeness.total_count,
+        version_label: currentVersionLabel,
+        confirmed: analysis.confirmed,
+        unclear: unclearFindings,
+        missing: missingFindings,
+        questions,
+        brief_fields: briefFields,
+        deliverables,
+      });
+
+      const url = URL.createObjectURL(pdfBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'briefready-project-brief.pdf';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      showFeedback('success', 'Downloaded briefready-project-brief.pdf');
+    } catch (err) {
+      if (err instanceof ApiError) {
+        showFeedback('error', err.message);
+      } else {
+        showFeedback('error', 'Failed to generate PDF brief. Please try again.');
+      }
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   const handleFieldChange = (key: string, newValue: string) => {
     onUpdateBriefFields(
       briefFields.map((field) =>
@@ -278,8 +336,8 @@ export default function CopyPage({
     >
       {feedback && (
         <div
-          role="status"
-          aria-live="polite"
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          aria-live={feedback.type === 'error' ? 'assertive' : 'polite'}
           className={`mb-5 px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center gap-2 ${
             feedback.type === 'success'
               ? 'bg-cream border-plum/30 text-plum'
@@ -298,141 +356,171 @@ export default function CopyPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Document-Style Editable Project Brief */}
         <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl overflow-hidden shadow-sm">
-          {/* Document Header & Export Bar */}
           <div className="px-5 sm:px-7 py-5 bg-parchment/60 border-b border-umber/20 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-umber">
                 Project Brief Document &middot; Draft
+                {currentVersionLabel ? ` · ${currentVersionLabel}` : ''}
               </p>
               <h1 className="mt-1 text-xl font-semibold text-plum">
                 Scope &amp; Confirmed Requirements
               </h1>
               <p className="mt-1 text-xs text-charcoal/75">
-                Built from verified client quotes and confirmed answers. Unsettled fields
-                stay <strong>&ldquo;To be confirmed&rdquo;</strong>.
+                Edit any field directly (autosaved locally). Unsettled items stay{' '}
+                <strong>&ldquo;To be confirmed&rdquo;</strong> until verified.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={isExportingPdf || briefFields.length === 0}
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber disabled:opacity-50 text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+              >
+                {isExportingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{isExportingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={briefFields.length === 0}
                 onClick={handleCopyBrief}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-md border border-plum/25 bg-cream hover:bg-parchment disabled:opacity-50 text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 {copiedKey === 'brief' ? (
                   <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>{copiedKey === 'brief' ? 'Copied!' : 'Copy brief'}</span>
+                <span>{copiedKey === 'brief' ? 'Copied!' : 'Copy'}</span>
               </button>
 
               <button
                 type="button"
+                disabled={briefFields.length === 0}
                 onClick={() => handleDownloadBrief('md')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-plum/25 bg-cream hover:bg-parchment text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                title="Download Markdown brief (.md)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Markdown (.md)</span>
+                <Download className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
+                <span>.md</span>
               </button>
 
               <button
                 type="button"
+                disabled={briefFields.length === 0}
                 onClick={() => handleDownloadBrief('txt')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                title="Download plain text brief (.txt)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 <FileText className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
-                <span>Text (.txt)</span>
+                <span>.txt</span>
               </button>
             </div>
           </div>
 
           <div className="p-5 sm:p-7">
-            <div className="divide-y divide-umber/15">
-              {briefFields.map((field) => {
-                const isConfirmedUnedited =
-                  field.is_confirmed &&
-                  !field.edited_by_user &&
-                  !field.answered_by_question_id;
-                const isEmptyOrUnresolved =
-                  !field.is_confirmed &&
-                  !field.edited_by_user &&
-                  !field.answered_by_question_id;
+            {briefFields.length === 0 ? (
+              <div className="py-8 px-4 text-center border border-dashed border-umber/30 rounded-lg space-y-2">
+                <p className="text-sm font-medium text-plum">
+                  No project brief fields available yet.
+                </p>
+                <p className="text-xs text-charcoal/70">
+                  Run a new analysis or restore a previous snapshot from Version history.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-umber/15">
+                {briefFields.map((field) => {
+                  const isConfirmedUnedited =
+                    field.is_confirmed &&
+                    !field.edited_by_user &&
+                    !field.answered_by_question_id;
+                  const isEmptyOrUnresolved =
+                    !field.is_confirmed &&
+                    !field.edited_by_user &&
+                    !field.answered_by_question_id;
 
-                return (
-                  <div
-                    key={field.key}
-                    className={`py-4 pl-3.5 -ml-3.5 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3 items-start sm:items-center ${
-                      isEmptyOrUnresolved
-                        ? 'border-dashed border-umber/35'
-                        : 'border-plum/65'
-                    }`}
-                  >
-                    <label
-                      htmlFor={`brief-${field.key}`}
-                      className="sm:col-span-4 text-xs font-semibold text-charcoal"
+                  return (
+                    <div
+                      key={field.key}
+                      className={`py-4 pl-3 -ml-3 sm:pl-3.5 sm:-ml-3.5 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3 items-start sm:items-center ${
+                        isEmptyOrUnresolved
+                          ? 'border-dashed border-umber/35'
+                          : 'border-plum/65'
+                      }`}
                     >
-                      {field.label}
-                    </label>
+                      <label
+                        htmlFor={`brief-${field.key}`}
+                        className="sm:col-span-4 text-xs font-semibold text-charcoal"
+                      >
+                        {field.label}
+                      </label>
 
-                    <div className="sm:col-span-5">
-                      <input
-                        id={`brief-${field.key}`}
-                        type="text"
-                        value={field.value}
-                        onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                        placeholder="To be confirmed — type client's answer"
-                        className={`w-full px-3 py-2 min-h-[38px] text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
-                          isEmptyOrUnresolved
-                            ? 'draft-hatch border-dashed border-umber/35 text-umber italic'
-                            : 'bg-parchment/35 border-umber/25 text-charcoal'
-                        }`}
-                      />
-                      {field.client_hint &&
-                        !field.edited_by_user &&
-                        !field.answered_by_question_id && (
-                          <p className="mt-1 text-[11px] text-umber/85 italic">
-                            {field.client_hint}
-                          </p>
-                        )}
-                    </div>
+                      <div className="sm:col-span-5">
+                        <input
+                          id={`brief-${field.key}`}
+                          type="text"
+                          value={field.value}
+                          onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                          placeholder="To be confirmed — type client's answer"
+                          className={`w-full px-3 py-2 min-h-[38px] text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
+                            isEmptyOrUnresolved
+                              ? 'draft-hatch border-dashed border-umber/35 text-umber italic'
+                              : 'bg-parchment/35 border-umber/25 text-charcoal'
+                          }`}
+                        />
+                        {field.client_hint &&
+                          !field.edited_by_user &&
+                          !field.answered_by_question_id && (
+                            <p className="mt-1 text-[11px] text-umber/85 italic">
+                              {field.client_hint}
+                            </p>
+                          )}
+                      </div>
 
-                    <div className="sm:col-span-3 sm:text-right text-[11px]">
-                      {field.edited_by_user ? (
-                        <span className="inline-block px-2 py-0.5 rounded bg-muted-rose/50 text-umber font-medium">
-                          Edited by you
-                        </span>
-                      ) : field.answered_by_question_id ? (
-                        <span className="inline-block px-2 py-0.5 rounded bg-plum text-cream font-medium">
-                          Via {field.answered_by_question_id}
-                        </span>
-                      ) : isConfirmedUnedited ? (
-                        <span className="inline-flex items-center gap-1 text-plum font-medium">
-                          From client{' '}
-                          <span className="font-mono">
-                            {field.source_finding_ids.join(', ')}
+                      <div className="sm:col-span-3 sm:text-right text-[11px]">
+                        {field.edited_by_user ? (
+                          <span className="inline-block px-2 py-0.5 rounded bg-muted-rose/50 text-umber font-medium">
+                            Edited by you
                           </span>
-                        </span>
-                      ) : (
-                        <span className="text-charcoal/65">
-                          {field.asked_in_question_ids.length > 0
-                            ? `Asked in ${field.asked_in_question_ids.join(', ')}`
-                            : 'To be confirmed'}
-                        </span>
-                      )}
+                        ) : field.answered_by_question_id ? (
+                          <span className="inline-block px-2 py-0.5 rounded bg-plum text-cream font-medium">
+                            Via {field.answered_by_question_id}
+                          </span>
+                        ) : isConfirmedUnedited ? (
+                          <span className="inline-flex items-center gap-1 text-plum font-medium">
+                            From client{' '}
+                            <span className="font-mono">
+                              {field.source_finding_ids.join(', ')}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-charcoal/65">
+                            {field.asked_in_question_ids.length > 0
+                              ? `Asked in ${field.asked_in_question_ids.join(', ')}`
+                              : 'To be confirmed'}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
 
             <p className="mt-5 pt-4 border-t border-umber/15 text-xs text-charcoal/70 leading-relaxed">
-              <strong>Source integrity:</strong> Manual edits show &ldquo;Edited by
-              you&rdquo; and confirmed question answers show their question ID, so neither
-              is mistaken for the client&apos;s original words.
+              <strong>Source integrity:</strong> Manual edits are labeled &ldquo;Edited
+              by you&rdquo; and confirmed answers show their question ID. Clicking{' '}
+              <strong>Download PDF</strong> also re-verifies every quote and clarification
+              answer on the server before generating the file.
             </p>
 
-            {/* Category Resolution Summary */}
             <div className="mt-5 p-4 rounded-lg bg-parchment/70 border border-umber/20">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-plum">
                 <span>Decision category completeness</span>
@@ -461,7 +549,7 @@ export default function CopyPage({
           </div>
         </section>
 
-        {/* RIGHT COLUMN: Deliverables Checklist & Client Questions */}
+        {/* RIGHT COLUMN: Deliverables Checklist, Version History & Client Questions */}
         <aside className="lg:col-span-5 space-y-6">
           <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-umber/15">
@@ -512,8 +600,9 @@ export default function CopyPage({
 
             <div className="mt-3 divide-y divide-umber/15">
               {confirmedDeliverables.length === 0 ? (
-                <p className="py-3 text-xs text-charcoal/65">
-                  No confirmed deliverables yet.
+                <p className="py-3 text-xs text-charcoal/70 leading-relaxed">
+                  No confirmed deliverables yet. Confirm scope items in Questions or add
+                  a custom deliverable item below.
                 </p>
               ) : (
                 confirmedDeliverables.map((item) => (
@@ -521,7 +610,7 @@ export default function CopyPage({
                     <button
                       type="button"
                       onClick={() => handleToggleDeliverable(item.id)}
-                      className="mt-0.5 p-0.5 text-plum shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                      className="mt-0.5 p-1 text-plum shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                       aria-label={`Mark "${item.text}" as ${item.completed ? 'incomplete' : 'complete'}`}
                     >
                       {item.completed ? (
@@ -545,14 +634,14 @@ export default function CopyPage({
                             <button
                               type="button"
                               onClick={() => handleSaveDeliverableEdit(item.id)}
-                              className="px-2.5 py-1 rounded bg-plum text-cream text-[11px]"
+                              className="px-2.5 py-1 min-h-[30px] rounded bg-plum text-cream text-[11px]"
                             >
                               Save
                             </button>
                             <button
                               type="button"
                               onClick={() => setEditingDeliverableId(null)}
-                              className="text-[11px] text-umber"
+                              className="px-2 py-1 min-h-[30px] text-[11px] text-umber"
                             >
                               Cancel
                             </button>
@@ -561,7 +650,7 @@ export default function CopyPage({
                       ) : (
                         <>
                           <p
-                            className={`text-sm font-medium ${
+                            className={`text-sm font-medium break-words ${
                               item.completed
                                 ? 'line-through text-charcoal/50'
                                 : 'text-charcoal'
@@ -578,7 +667,7 @@ export default function CopyPage({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-0.5 shrink-0">
                       {item.finding_id && (
                         <span className="font-mono text-[11px] text-umber mr-1">
                           {item.finding_id}
@@ -591,7 +680,7 @@ export default function CopyPage({
                           setEditingDeliverableId(item.id);
                           setEditingDeliverableText(item.text);
                         }}
-                        className="p-1.5 text-umber hover:text-plum rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                        className="p-1.5 min-w-[32px] min-h-[32px] flex items-center justify-center text-umber hover:text-plum rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                         title="Edit item"
                       >
                         <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -600,7 +689,7 @@ export default function CopyPage({
                         type="button"
                         aria-label={`Delete deliverable ${item.text}`}
                         onClick={() => handleDeleteDeliverable(item.id)}
-                        className="p-1.5 text-umber hover:text-terracotta rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                        className="p-1.5 min-w-[32px] min-h-[32px] flex items-center justify-center text-umber hover:text-terracotta rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
                         title="Delete item"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -618,12 +707,13 @@ export default function CopyPage({
                 value={newDeliverableText}
                 onChange={(e) => setNewDeliverableText(e.target.value)}
                 placeholder="Add deliverable item..."
-                className="flex-1 px-3 py-2 min-h-[38px] text-xs rounded border border-umber/30 bg-parchment/40 focus:outline-none focus:border-plum"
+                className="flex-1 min-w-0 px-3 py-2 min-h-[38px] text-xs rounded border border-umber/30 bg-parchment/40 focus:outline-none focus:border-plum"
               />
               <button
                 type="button"
                 onClick={handleAddDeliverable}
-                className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] rounded bg-plum text-cream text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                disabled={!newDeliverableText.trim()}
+                className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] rounded bg-plum disabled:opacity-45 text-cream text-xs font-medium shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add</span>
@@ -651,7 +741,12 @@ export default function CopyPage({
             )}
           </div>
 
-          {/* Client Questions Summary */}
+          <VersionHistoryPanel
+            versions={versions}
+            onSaveVersion={onSaveVersion}
+            onRestoreVersion={onRestoreVersion}
+          />
+
           <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-umber/15">
               <div>
@@ -680,33 +775,40 @@ export default function CopyPage({
               </button>
             </div>
 
-            <ol className="mt-3 space-y-2.5 text-xs">
-              {questions.map((q) => {
-                const isConfirmed = getQuestionStatus(q) === 'decision_confirmed';
-                return (
-                  <li key={q.id} className="flex items-start gap-2">
-                    <span className="font-mono text-umber shrink-0">{q.id}</span>
-                    <span
-                      className={`flex-1 leading-relaxed ${
-                        isConfirmed ? 'line-through text-charcoal/50' : 'text-charcoal'
-                      }`}
-                    >
-                      {q.question}
-                    </span>
-                    <span
-                      className={`text-[10px] uppercase font-semibold shrink-0 ${
-                        isConfirmed ? 'text-plum' : 'text-terracotta'
-                      }`}
-                    >
-                      {isConfirmed ? 'Confirmed' : q.priority}
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
+            {questions.length === 0 ? (
+              <p className="mt-3 text-xs text-charcoal/70 leading-relaxed">
+                No clarification questions remaining. You can add custom questions from
+                the Questions tab if needed.
+              </p>
+            ) : (
+              <ol className="mt-3 space-y-2.5 text-xs">
+                {questions.map((q) => {
+                  const isConfirmed = getQuestionStatus(q) === 'decision_confirmed';
+                  return (
+                    <li key={q.id} className="flex items-start gap-2">
+                      <span className="font-mono text-umber shrink-0">{q.id}</span>
+                      <span
+                        className={`flex-1 leading-relaxed ${
+                          isConfirmed ? 'line-through text-charcoal/50' : 'text-charcoal'
+                        }`}
+                      >
+                        {q.question}
+                      </span>
+                      <span
+                        className={`text-[10px] uppercase font-semibold shrink-0 ${
+                          isConfirmed ? 'text-plum' : 'text-umber'
+                        }`}
+                      >
+                        {isConfirmed ? 'Confirmed' : q.priority}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
 
             <p className="mt-4 pt-3 border-t border-umber/15 text-[11px] text-charcoal/70 leading-relaxed">
-              Exported text preserves every &ldquo;To be confirmed&rdquo; field so
+              Exported text and PDFs preserve every &ldquo;To be confirmed&rdquo; field so
               nothing reads as agreed until the client confirms it.
             </p>
           </div>

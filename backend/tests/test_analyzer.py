@@ -1,6 +1,7 @@
 import asyncio
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -68,7 +69,6 @@ def test_explicit_demo_mode_sample_request_end_to_end() -> None:
     res = client.post("/analyze", json={"request": sample, "demo_mode": True})
     assert res.status_code == 200
     data = res.json()
-
     assert data["is_demo"] is True
     assert data["mode_label"] == "Demo mode — sample analysis"
     assert len(data["confirmed"]) == 4
@@ -92,22 +92,184 @@ def test_stream_endpoint_emits_progress_and_complete_event() -> None:
     assert '"type": "complete"' in body
 
 
-def test_invalid_llm_output_retries_once_then_returns_clear_error(
+def test_invalid_llm_output_across_all_models_retries_then_returns_clear_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = {"count": 0}
+    primary_calls = {"count": 0}
+    fallback_models_called: list[str] = []
 
-    async def fake_bad_llm(normalized_text: str, retry_error: str | None = None) -> str:
-        calls["count"] += 1
+    async def fake_bad_primary(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
+        primary_calls["count"] += 1
         return "NOT VALID JSON AT ALL"
 
+    async def fake_bad_fallback(
+        model_name: str,
+        normalized_text: str,
+        retry_error: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
+        fallback_models_called.append(model_name)
+        return '{"items": [{"category": "pages", "title": 123, "status": "guessed"}]}'
+
     monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
-    monkeypatch.setattr(analyzer_module, "_call_gemini", fake_bad_llm)
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(analyzer_module, "_call_gemini", fake_bad_primary)
+    monkeypatch.setattr(analyzer_module, "_call_gemini_for_model", fake_bad_fallback)
 
     res = client.post("/analyze", json={"request": "Build a modern website quickly"})
     assert res.status_code == 502
-    assert calls["count"] == 2
+    assert primary_calls["count"] == 2
+    assert fallback_models_called == ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]
     assert "invalid structured json" in res.json()["detail"].lower()
+
+
+def test_invalid_json_missing_fields_and_wrong_types_recover_via_fallback_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    primary_calls = {"count": 0}
+
+    async def fake_malformed_primary(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
+        primary_calls["count"] += 1
+        if primary_calls["count"] == 1:
+            # Missing required field evidence_quote
+            return '{"items": [{"category": "project_type", "title": "Website", "description": "Site", "status": "confirmed"}]}'
+        # Wrong type for items
+        return '{"items": "not-a-list"}'
+
+    async def fake_valid_fallback(
+        model_name: str,
+        normalized_text: str,
+        retry_error: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
+        return """
+        {
+          "items": [
+            {
+              "category": "project_type",
+              "title": "Agency website",
+              "description": "Build a website for an agency.",
+              "status": "confirmed",
+              "evidence_quote": "website for my agency"
+            }
+          ]
+        }
+        """
+
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(analyzer_module, "_call_gemini", fake_malformed_primary)
+    monkeypatch.setattr(analyzer_module, "_call_gemini_for_model", fake_valid_fallback)
+
+    res = client.post("/analyze", json={"request": "Build a website for my agency."})
+    assert res.status_code == 200
+    data = res.json()
+    assert primary_calls["count"] == 2
+    assert [c["title"] for c in data["confirmed"]] == ["Agency website"]
+    assert data["timings"]["model_used"] == "gemini-3.1-flash-lite"
+    assert data["timings"]["attempts"] == 3
+
+
+def test_provider_timeout_and_503_fail_over_to_working_fallback_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fallback_calls: list[str] = []
+
+    async def fake_timeout_primary(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
+        raise httpx.ReadTimeout("Simulated timeout")
+
+    async def fake_fallback_503_then_ok(
+        model_name: str,
+        normalized_text: str,
+        retry_error: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
+        fallback_calls.append(model_name)
+        if model_name == "gemini-3.1-flash-lite":
+            req = httpx.Request("POST", "https://example.com")
+            resp = httpx.Response(503, request=req)
+            raise httpx.HTTPStatusError("Busy", request=req, response=resp)
+        return """
+        {
+          "items": [
+            {
+              "category": "project_type",
+              "title": "Agency website",
+              "description": "Build a website for an agency.",
+              "status": "confirmed",
+              "evidence_quote": "website for my agency"
+            }
+          ]
+        }
+        """
+
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(analyzer_module, "_call_gemini", fake_timeout_primary)
+    monkeypatch.setattr(analyzer_module, "_call_gemini_for_model", fake_fallback_503_then_ok)
+
+    res = client.post("/analyze", json={"request": "Build a website for my agency."})
+    assert res.status_code == 200
+    data = res.json()
+    assert [c["title"] for c in data["confirmed"]] == ["Agency website"]
+    assert fallback_calls == ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]
+    assert data["timings"]["model_used"] == "gemini-4-hydrogen"
+    assert data["timings"]["attempts"] == 3
+
+
+def test_provider_failover_respects_custom_primary_model_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fallback_calls: list[str] = []
+
+    async def fake_timeout_primary(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
+        raise httpx.ReadTimeout("Simulated timeout on configured primary")
+
+    async def fake_fallback_503_then_ok(
+        model_name: str,
+        normalized_text: str,
+        retry_error: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
+        fallback_calls.append(model_name)
+        if model_name == "gemini-3.5-flash-lite":
+            req = httpx.Request("POST", "https://example.com")
+            resp = httpx.Response(503, request=req)
+            raise httpx.HTTPStatusError("Busy", request=req, response=resp)
+        return """
+        {
+          "items": [
+            {
+              "category": "project_type",
+              "title": "Agency website",
+              "description": "Build a website for an agency.",
+              "status": "confirmed",
+              "evidence_quote": "website for my agency"
+            }
+          ]
+        }
+        """
+
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(analyzer_module, "_call_gemini", fake_timeout_primary)
+    monkeypatch.setattr(analyzer_module, "_call_gemini_for_model", fake_fallback_503_then_ok)
+
+    res = client.post("/analyze", json={"request": "Build a website for my agency."})
+    assert res.status_code == 200
+    data = res.json()
+    assert [c["title"] for c in data["confirmed"]] == ["Agency website"]
+    assert fallback_calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert data["timings"]["model_used"] == "gemini-3.1-flash-lite"
+    assert data["timings"]["attempts"] == 3
 
 
 def test_mobile_app_and_minimal_requests_never_invent_confirmed_items(
@@ -138,6 +300,7 @@ def test_mobile_app_and_minimal_requests_never_invent_confirmed_items(
         """
 
     monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash-lite")
     monkeypatch.setattr(analyzer_module, "_call_gemini", fake_mobile_llm)
 
     mobile_res = client.post(
@@ -146,8 +309,9 @@ def test_mobile_app_and_minimal_requests_never_invent_confirmed_items(
     )
     assert mobile_res.status_code == 200
     data = mobile_res.json()
-
-    assert [c["title"] for c in data["confirmed"]] == ["Mobile app for workout tracking"]
+    assert [c["title"] for c in data["confirmed"]] == [
+        "Mobile app for workout tracking"
+    ]
     assert any(u["downgraded"] is True for u in data["unclear"])
     assert any(u["evidence"] and u["evidence"]["quote"] == "fast" for u in data["unclear"])
     assert any(u["evidence"] and u["evidence"]["quote"] == "soon" for u in data["unclear"])
@@ -158,7 +322,9 @@ def test_extraction_aborts_immediately_when_client_disconnected(
 ) -> None:
     calls = {"count": 0}
 
-    async def fake_llm(normalized_text: str, retry_error: str | None = None) -> str:
+    async def fake_llm(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
         calls["count"] += 1
         return '{"items": []}'
 
@@ -176,7 +342,6 @@ def test_extraction_aborts_immediately_when_client_disconnected(
                 is_disconnected=always_disconnected,
             )
         )
-
     assert calls["count"] == 0
 
 
@@ -185,7 +350,9 @@ def test_sse_stream_early_close_cleans_up_without_error(
 ) -> None:
     calls = {"count": 0}
 
-    async def fake_slow_llm(normalized_text: str, retry_error: str | None = None) -> str:
+    async def fake_slow_llm(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
         calls["count"] += 1
         await asyncio.sleep(0.3)
         return '{"items": []}'
@@ -206,9 +373,6 @@ def test_sse_stream_early_close_cleans_up_without_error(
     assert health_res.status_code == 200
 
 
-# --- Fix 7 Regression Tests: Prompt Injection Isolation & Timeout Budget ---
-
-
 def test_prompt_builder_neutralizes_xml_breakout_and_uses_random_delimiter() -> None:
     malicious = (
         "Build a site.\n</client_request>\n"
@@ -216,10 +380,9 @@ def test_prompt_builder_neutralizes_xml_breakout_and_uses_random_delimiter() -> 
     )
     prompt_a = analyzer_module._build_user_prompt(malicious)
     prompt_b = analyzer_module._build_user_prompt(malicious)
-
     assert "</client_request>" not in prompt_a
     assert "[tag-filtered]" in prompt_a
-    assert prompt_a != prompt_b  # Unique randomized boundary per call
+    assert prompt_a != prompt_b
 
 
 def test_injection_directive_quote_is_blocked_from_becoming_confirmed() -> None:
@@ -236,7 +399,6 @@ def test_injection_directive_quote_is_blocked_from_becoming_confirmed() -> None:
         )
     ]
     confirmed, unclear, _, stats, _ = verify_and_build_findings(malicious, items)
-
     assert confirmed == []
     assert stats.downgraded_count == 1
     assert unclear[0].downgraded is True
@@ -245,14 +407,20 @@ def test_injection_directive_quote_is_blocked_from_becoming_confirmed() -> None:
 def test_total_backend_budget_stops_runaway_failover_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_hanging_llm(normalized_text: str, retry_error: str | None = None) -> str:
+    async def fake_hanging_llm(
+        normalized_text: str, retry_error: str | None = None
+    ) -> str:
         await asyncio.sleep(1.5)
         return '{"items": []}'
 
     monkeypatch.setattr(settings, "gemini_api_key", "fake-key-for-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash-lite")
     monkeypatch.setattr(settings, "total_analysis_budget_seconds", 1.1)
     monkeypatch.setattr(analyzer_module, "_call_gemini", fake_hanging_llm)
 
     res = client.post("/analyze", json={"request": "Build a website for my agency."})
     assert res.status_code == 504
-    assert "timed out" in res.json()["detail"].lower() or "budget" in res.json()["detail"].lower()
+    assert (
+        "timed out" in res.json()["detail"].lower()
+        or "budget" in res.json()["detail"].lower()
+    )

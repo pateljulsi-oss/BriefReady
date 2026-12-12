@@ -48,6 +48,12 @@ MULTI_USER_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 
+NEGATED_MULTI_USER_PATTERN = re.compile(
+    r"\b(?:no|not|without|don't\s+need|do\s+not\s+need|skip|exclude)\s+"
+    r"(?:user\s+)?(?:login|log\s+in|sign\s+in|signup|sign\s+up|accounts?|admin|dashboard)\b",
+    flags=re.IGNORECASE,
+)
+
 ROLE_DETAILS_PATTERN = re.compile(
     r"\b(admin|administrator|staff|manager|member|guest|customer|viewer|editor)\b.*\b"
     r"(role|roles|permission|permissions|access|only|can|cannot)\b",
@@ -82,13 +88,14 @@ def detect_missing_decisions(
 ) -> list[Finding]:
     """
     Evaluate independent decision slots across the fixed categories (including constraints).
-    One Confirmed or Unclear finding never suppresses unrelated missing decision slots,
-    and downgraded unverified claims never suppress Missing decisions.
+    Handles negated exclusions without falsely triggering positive feature/workflow gaps.
     """
     missing: list[Finding] = []
     lowered_text = normalized_text.lower()
     genuine_unclear = [
-        u for u in unclear if not (u.downgraded and (u.evidence is None or not u.evidence.claim_supported))
+        u
+        for u in unclear
+        if not (u.downgraded and (u.evidence is None or not u.evidence.claim_supported))
     ]
     all_extracted = confirmed + genuine_unclear
 
@@ -158,7 +165,10 @@ def detect_missing_decisions(
             "high",
         )
     else:
-        if MULTI_USER_PATTERN.search(lowered_text) and not ROLE_DETAILS_PATTERN.search(lowered_text):
+        text_for_roles = NEGATED_MULTI_USER_PATTERN.sub("", lowered_text)
+        if MULTI_USER_PATTERN.search(text_for_roles) and not ROLE_DETAILS_PATTERN.search(
+            lowered_text
+        ):
             add_missing(
                 "features",
                 "User roles and access permissions",
@@ -168,13 +178,14 @@ def detect_missing_decisions(
 
         text_for_flow = re.sub(r"\bin\s+order\s+to\b", "", lowered_text)
         if BOOKING_ORDER_PATTERN.search(text_for_flow):
-            mentions_explicit_provider = bool(
+            mentions_explicit_payment_choice = bool(
                 re.search(
-                    r"\b(stripe|paypal|razorpay|square|cash on delivery|pay on pickup|bank transfer|free|no payment|unpaid)\b",
+                    r"\b(stripe|paypal|razorpay|square|cash on delivery|pay on pickup|bank transfer|"
+                    r"free|no payment|no online payment|without payment|do not include (?:online )?payment|unpaid)\b",
                     lowered_text,
                 )
             )
-            if not mentions_explicit_provider:
+            if not mentions_explicit_payment_choice:
                 add_missing(
                     "features",
                     "Booking/ordering workflow: payment and pricing",
@@ -301,7 +312,7 @@ def detect_missing_decisions(
             "high",
         )
 
-    # 7. Constraints independent slots (never suppressed by downgraded hallucinations)
+    # 7. Constraints independent slots
     has_confirmed_budget = any(
         f.category == "constraints" and BUDGET_PATTERN.search(f"{f.title} {f.description}")
         for f in confirmed

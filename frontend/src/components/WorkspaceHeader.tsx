@@ -7,6 +7,7 @@ import {
   FileSearch,
   HelpCircle,
   Home,
+  Loader2,
   RotateCcw,
   Save,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import type { AnalyzeResponse } from '../types/analysis';
 import BriefReadyBrand from './BriefReadyMark';
 
 export type WorkspaceTab = 'findings' | 'questions' | 'brief';
+export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 interface WorkspaceHeaderProps {
   analysis: AnalyzeResponse | null;
@@ -26,6 +28,8 @@ interface WorkspaceHeaderProps {
   resolvedCategoryCount: number;
   hasUnsavedChanges: boolean;
   savedDraftAt: string | null;
+  autosaveStatus?: AutosaveStatus;
+  storageError?: string | null;
   onGoHome: () => void;
   onNewAnalysis: () => void;
   onSaveDraft: () => void;
@@ -51,6 +55,8 @@ export default function WorkspaceHeader({
   resolvedCategoryCount,
   hasUnsavedChanges,
   savedDraftAt,
+  autosaveStatus = 'idle',
+  storageError = null,
   onGoHome,
   onNewAnalysis,
   onSaveDraft,
@@ -107,6 +113,25 @@ export default function WorkspaceHeader({
 
         {/* Status & Actions */}
         <div className="flex flex-wrap items-center gap-2">
+          {autosaveStatus === 'saving' && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-umber px-2 py-1 rounded bg-parchment/70 border border-umber/20">
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              <span>Saving…</span>
+            </span>
+          )}
+          {autosaveStatus === 'saved' && (
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-plum px-2 py-1 rounded bg-parchment/60 border border-plum/15">
+              <CheckCircle2 className="w-3 h-3 text-plum" aria-hidden="true" />
+              <span>Autosaved locally</span>
+            </span>
+          )}
+          {autosaveStatus === 'error' && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-terracotta font-medium px-2 py-1 rounded bg-muted-rose/45 border border-terracotta/40">
+              <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+              <span>Save failed</span>
+            </span>
+          )}
+
           {analysis ? (
             <>
               <span
@@ -122,7 +147,7 @@ export default function WorkspaceHeader({
               <button
                 type="button"
                 onClick={onSaveDraft}
-                title="Drafts are stored locally in this browser only and are not cloud-synchronised."
+                title="Save a named draft snapshot with full version history in this browser."
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-md border text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   hasUnsavedChanges
                     ? 'bg-terracotta text-cream border-terracotta hover:bg-umber'
@@ -134,7 +159,7 @@ export default function WorkspaceHeader({
                 {!hasUnsavedChanges && savedDraftAt ? (
                   <>
                     <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Saved in browser</span>
+                    <span>Draft saved</span>
                   </>
                 ) : (
                   <>
@@ -142,7 +167,9 @@ export default function WorkspaceHeader({
                     <span className="hidden sm:inline">
                       {hasUnsavedChanges ? 'Save draft (unsaved)' : 'Save draft'}
                     </span>
-                    <span className="sm:hidden">Save</span>
+                    <span className="sm:hidden">
+                      {hasUnsavedChanges ? 'Save *' : 'Save'}
+                    </span>
                   </>
                 )}
               </button>
@@ -173,11 +200,23 @@ export default function WorkspaceHeader({
         </div>
       </div>
 
-      {/* Row 2: Workspace Overview Strip & Tabbed Navigation (only when an analysis is loaded) */}
+      {/* Storage Error / Quota Warning Banner */}
+      {storageError && (
+        <div
+          role="alert"
+          className="bg-muted-rose/45 border-t border-terracotta/40"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-start gap-2 text-xs text-charcoal">
+            <AlertTriangle className="w-4 h-4 text-terracotta shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{storageError}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Row 2: Workspace Overview Strip & Tabbed Navigation */}
       {analysis && (
         <div className="bg-parchment/85 border-t border-umber/15">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-2.5 pb-0 space-y-2.5">
-            {/* Compact Overview Metrics */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-cream border border-umber/20 text-charcoal">
@@ -223,7 +262,6 @@ export default function WorkspaceHeader({
               </div>
             </div>
 
-            {/* Workspace Navigation Tabs */}
             <div
               role="tablist"
               aria-label="Workspace sections"
@@ -235,9 +273,10 @@ export default function WorkspaceHeader({
                 id="tab-findings"
                 aria-selected={activeTab === 'findings'}
                 aria-controls="panel-findings"
+                title="Inspect verified quotes, unclear wording, and missing decisions"
                 onClick={() => onSelectTab('findings')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'findings')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'findings'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -246,7 +285,7 @@ export default function WorkspaceHeader({
                 <FileSearch className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
                 <span className="truncate">
                   Findings{' '}
-                  <span className="font-mono text-xs text-umber">
+                  <span className="font-mono text-[11px] sm:text-xs text-umber">
                     &middot; {totalFindings}
                   </span>
                 </span>
@@ -258,9 +297,10 @@ export default function WorkspaceHeader({
                 id="tab-questions"
                 aria-selected={activeTab === 'questions'}
                 aria-controls="panel-questions"
+                title="Review and confirm client answers to unresolved questions"
                 onClick={() => onSelectTab('questions')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'questions')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'questions'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -269,8 +309,9 @@ export default function WorkspaceHeader({
                 <HelpCircle className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
                 <span className="truncate">
                   Questions{' '}
-                  <span className="font-mono text-xs text-umber">
-                    &middot; {openQuestionCount} open
+                  <span className="font-mono text-[11px] sm:text-xs text-umber">
+                    &middot; {openQuestionCount}
+                    <span className="hidden sm:inline"> open</span>
                     <span className="hidden md:inline"> ({questionCount})</span>
                   </span>
                 </span>
@@ -282,16 +323,19 @@ export default function WorkspaceHeader({
                 id="tab-brief"
                 aria-selected={activeTab === 'brief'}
                 aria-controls="panel-brief"
+                aria-label="Brief and Checklist"
+                title="Edit brief fields, track deliverables, inspect versions, and export PDF"
                 onClick={() => onSelectTab('brief')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'brief')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'brief'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
                 }`}
               >
                 <ClipboardCheck className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
-                <span className="truncate">Brief &amp; Checklist</span>
+                <span className="sm:hidden">Brief</span>
+                <span className="hidden sm:inline">Brief &amp; Checklist</span>
               </button>
             </div>
           </div>

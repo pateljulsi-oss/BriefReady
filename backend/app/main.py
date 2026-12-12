@@ -2,13 +2,14 @@ import asyncio
 from collections import defaultdict
 import contextlib
 from contextlib import asynccontextmanager
+import ipaddress
 import json
 import logging
 import time
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.analyzer import (
     AnalysisProviderError,
@@ -18,10 +19,19 @@ from app.analyzer import (
 )
 from app.brief import build_deliverables_checklist, build_project_brief
 from app.checklist import compute_completeness, detect_missing_decisions
+from app.clarify import evaluate_clarification_answer
 from app.config import settings
 from app.evidence import verify_and_build_findings
+from app.pdf_export import generate_brief_pdf
 from app.questions import generate_questions
-from app.schemas import AnalyzeRequest, AnalyzeResponse, StageTimings
+from app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    BriefExportRequest,
+    ClarifyEvaluateRequest,
+    ClarifyEvaluateResponse,
+    StageTimings,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("briefready")
@@ -36,7 +46,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="BriefReady API",
     description="Stateless, evidence-linked project requirement clarification API.",
-    version="0.3.1",
+    version="0.5.1",
     lifespan=lifespan,
 )
 
@@ -46,11 +56,75 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
+    expose_headers=["Content-Disposition"],
 )
 
 RATE_LIMIT_MAX = 30
 RATE_LIMIT_WINDOW_SECONDS = 60.0
 _request_timestamps: dict[str, list[float]] = defaultdict(list)
+
+
+def _is_trusted_proxy(peer_host: str | None) -> bool:
+    if not peer_host:
+        return False
+    networks = settings.trusted_proxy_networks
+    if not networks:
+        return False
+    try:
+        peer_ip = ipaddress.ip_address(peer_host.strip())
+    except ValueError:
+        return False
+    return any(peer_ip.version == net.version and peer_ip in net for net in networks)
+
+
+def _extract_trusted_forwarded_ip(request: Request) -> str | None:
+    raw_headers = request.headers.getlist("x-forwarded-for")
+    if not raw_headers:
+        return None
+    parts = [
+        part.strip()
+        for header_val in raw_headers
+        for part in header_val.split(",")
+        if part.strip()
+    ]
+    if not parts:
+        return None
+
+    hops = max(1, settings.trusted_proxy_hops)
+    if len(parts) < hops:
+        return None
+
+    target_idx = len(parts) - hops
+    try:
+        for token in parts[target_idx:]:
+            ipaddress.ip_address(token)
+        return str(ipaddress.ip_address(parts[target_idx]))
+    except ValueError:
+        return None
+
+
+def _client_ip(request: Request) -> str:
+    """
+    Resolve client IP safely for process-local in-memory rate limiting.
+    Never trusts X-Forwarded-For unless the direct peer matches `trusted_proxy_ips`.
+    """
+    peer_host = (
+        request.client.host.strip()
+        if request.client and request.client.host and request.client.host.strip()
+        else None
+    )
+    if peer_host is None:
+        return "unknown"
+
+    if _is_trusted_proxy(peer_host):
+        forwarded_ip = _extract_trusted_forwarded_ip(request)
+        if forwarded_ip is not None:
+            return forwarded_ip
+
+    try:
+        return str(ipaddress.ip_address(peer_host))
+    except ValueError:
+        return peer_host
 
 
 def _check_rate_limit(client_ip: str) -> None:
@@ -157,6 +231,17 @@ def _finalize_analysis(
     )
 
 
+@app.get("/")
+def root_info() -> dict[str, object]:
+    """Friendly root status response for deployment checks without exposing secrets."""
+    return {
+        "service": "briefready-backend",
+        "status": "ok",
+        "health": "/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/health")
 def health_check() -> dict[str, object]:
     """Verify that the backend server is running without exposing any secrets."""
@@ -174,8 +259,7 @@ async def analyze_client_request(
     request: Request,
 ) -> AnalyzeResponse:
     """Standard JSON endpoint returning verified findings, questions, brief, and stage timings."""
-    client_ip = request.client.host if request.client else "local"
-    _check_rate_limit(client_ip)
+    _check_rate_limit(_client_ip(request))
 
     total_start = time.perf_counter()
     normalized_text = _validate_and_normalize_input(payload.request)
@@ -210,8 +294,7 @@ async def analyze_client_request_stream(
     Stream real-time stage progress events (SSE) while keeping final results strictly verified.
     Cancels background worker immediately if the client disconnects or cancels.
     """
-    client_ip = request.client.host if request.client else "local"
-    _check_rate_limit(client_ip)
+    _check_rate_limit(_client_ip(request))
 
     total_start = time.perf_counter()
     normalized_text = _validate_and_normalize_input(payload.request)
@@ -302,5 +385,55 @@ async def analyze_client_request_stream(
             "Cache-Control": "no-cache",
             "Content-Encoding": "none",
             "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/clarify/evaluate", response_model=ClarifyEvaluateResponse)
+def evaluate_clarification(
+    payload: ClarifyEvaluateRequest,
+    request: Request,
+) -> ClarifyEvaluateResponse:
+    """
+    Evaluate a clarification answer for undecided phrasing, vague wording,
+    incomplete multi-part responses, and contradictions against confirmed scope.
+    """
+    _check_rate_limit(_client_ip(request))
+
+    if not payload.question.strip():
+        raise HTTPException(status_code=400, detail="Question text cannot be empty.")
+
+    return evaluate_clarification_answer(payload)
+
+
+@app.post("/export/pdf")
+def export_brief_pdf(
+    payload: BriefExportRequest,
+    request: Request,
+) -> Response:
+    """Generate and return a structured PDF project brief after server-side evidence revalidation."""
+    _check_rate_limit(_client_ip(request))
+
+    if len(payload.original_request) > settings.max_request_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Original request exceeds maximum allowed export length "
+                f"({settings.max_request_chars} characters)."
+            ),
+        )
+
+    if not payload.brief_fields:
+        raise HTTPException(
+            status_code=400,
+            detail="Brief fields cannot be empty when exporting PDF.",
+        )
+
+    pdf_bytes = generate_brief_pdf(payload)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="briefready-project-brief.pdf"'
         },
     )
