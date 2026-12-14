@@ -42,6 +42,39 @@ export const APPROVAL_STATUS_LABELS: Record<ApprovalStatus, string> = {
 
 const STRICT_NON_NEGATIVE_NUMBER_REGEX = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/;
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const YEAR_FIRST_DATE_REGEX = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/;
+const NUMERIC_SLASH_DATE_REGEX = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/;
+const MONTH_DAY_YEAR_REGEX =
+  /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,\s*|\s+)(\d{4})$/i;
+const DAY_MONTH_YEAR_REGEX =
+  /^(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,\s*|\s+)(\d{4})$/i;
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
 
 export function createEmptyImpactAssessment(
   projectName = ''
@@ -71,6 +104,166 @@ export function createInitialApprovalState(): ApprovalState {
   };
 }
 
+export function isValidCalendarParts(
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+export interface ParsedCalendarDate {
+  provided: boolean;
+  value: string | null;
+  isoDate: string | null;
+  error?: string;
+}
+
+function toIsoDateString(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function parseOptionalCalendarDate(
+  rawInput: string,
+  fieldLabel: string
+): ParsedCalendarDate {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { provided: false, value: null, isoDate: null };
+  }
+
+  const normalizedSpaces = trimmed.replace(/\s+/g, ' ');
+
+  const yearFirstMatch = YEAR_FIRST_DATE_REGEX.exec(normalizedSpaces);
+  if (yearFirstMatch) {
+    const year = Number(yearFirstMatch[1]);
+    const month = Number(yearFirstMatch[2]);
+    const day = Number(yearFirstMatch[3]);
+    if (!isValidCalendarParts(year, month, day)) {
+      return {
+        provided: true,
+        value: null,
+        isoDate: null,
+        error: `${fieldLabel} ("${normalizedSpaces}") is not a valid calendar date.`,
+      };
+    }
+    return {
+      provided: true,
+      value: normalizedSpaces,
+      isoDate: toIsoDateString(year, month, day),
+    };
+  }
+
+  const mdyMatch = MONTH_DAY_YEAR_REGEX.exec(normalizedSpaces);
+  if (mdyMatch) {
+    const month = MONTH_INDEX[mdyMatch[1].toLowerCase()];
+    const day = Number(mdyMatch[2]);
+    const year = Number(mdyMatch[3]);
+    if (!month || !isValidCalendarParts(year, month, day)) {
+      return {
+        provided: true,
+        value: null,
+        isoDate: null,
+        error: `${fieldLabel} ("${normalizedSpaces}") is not a valid calendar date.`,
+      };
+    }
+    return {
+      provided: true,
+      value: normalizedSpaces,
+      isoDate: toIsoDateString(year, month, day),
+    };
+  }
+
+  const dmyMatch = DAY_MONTH_YEAR_REGEX.exec(normalizedSpaces);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = MONTH_INDEX[dmyMatch[2].toLowerCase()];
+    const year = Number(dmyMatch[3]);
+    if (!month || !isValidCalendarParts(year, month, day)) {
+      return {
+        provided: true,
+        value: null,
+        isoDate: null,
+        error: `${fieldLabel} ("${normalizedSpaces}") is not a valid calendar date.`,
+      };
+    }
+    return {
+      provided: true,
+      value: normalizedSpaces,
+      isoDate: toIsoDateString(year, month, day),
+    };
+  }
+
+  const slashMatch = NUMERIC_SLASH_DATE_REGEX.exec(normalizedSpaces);
+  if (slashMatch) {
+    const first = Number(slashMatch[1]);
+    const second = Number(slashMatch[2]);
+    const year = Number(slashMatch[3]);
+    const validMdy = isValidCalendarParts(year, first, second);
+    const validDmy = isValidCalendarParts(year, second, first);
+
+    if (!validMdy && !validDmy) {
+      return {
+        provided: true,
+        value: null,
+        isoDate: null,
+        error: `${fieldLabel} ("${normalizedSpaces}") is not a valid calendar date.`,
+      };
+    }
+    return {
+      provided: true,
+      value: null,
+      isoDate: null,
+      error: `${fieldLabel} uses an ambiguous numeric format. Use YYYY-MM-DD (e.g., 2027-05-10) or Month DD, YYYY (e.g., May 10, 2027).`,
+    };
+  }
+
+  return {
+    provided: true,
+    value: null,
+    isoDate: null,
+    error: `${fieldLabel} must be a valid calendar date (e.g., May 10, 2027 or 2027-05-10).`,
+  };
+}
+
+export function extractCalendarDateFromText(rawText: string): string | null {
+  const candidates = [
+    ...(rawText.match(/\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b/g) ?? []),
+    ...(rawText.match(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,\s*|\s+)\d{4}\b/gi
+    ) ?? []),
+    ...(rawText.match(
+      /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,\s*|\s+)\d{4}\b/gi
+    ) ?? []),
+  ];
+
+  for (const candidate of candidates) {
+    const parsed = parseOptionalCalendarDate(candidate, 'Brief date');
+    if (parsed.provided && !parsed.error && parsed.value) {
+      return parsed.value;
+    }
+  }
+  return null;
+}
+
 /**
  * Inspects confirmed brief fields only to provide an optional non-binding reference hint.
  * Never auto-populates or guesses an original budget or deadline.
@@ -79,6 +272,7 @@ export function extractConfirmedBriefHints(briefFields: BriefField[]): {
   projectOverviewHint: string | null;
   confirmedConstraintHint: string | null;
   confirmedDeadlineHint: string | null;
+  confirmedDeadlineReference: string | null;
   suggestedCurrency: string | null;
 } {
   const overviewField = briefFields.find((f) => f.key === 'project_overview');
@@ -92,12 +286,16 @@ export function extractConfirmedBriefHints(briefFields: BriefField[]): {
       ? constraintsField.value.trim()
       : null;
 
-  const confirmedDeadlineHint =
+  const confirmedDeadlineReference =
     deadlineField &&
     deadlineField.is_confirmed &&
     deadlineField.value.trim().toLowerCase() !== 'to be confirmed'
       ? deadlineField.value.trim()
       : null;
+
+  const confirmedDeadlineHint = confirmedDeadlineReference
+    ? extractCalendarDateFromText(confirmedDeadlineReference)
+    : null;
 
   const projectOverviewHint =
     overviewField &&
@@ -108,13 +306,25 @@ export function extractConfirmedBriefHints(briefFields: BriefField[]): {
 
   let suggestedCurrency: string | null = null;
   if (confirmedConstraintHint) {
-    if (confirmedConstraintHint.includes('₹') || /\bINR\b/i.test(confirmedConstraintHint)) {
+    if (
+      confirmedConstraintHint.includes('₹') ||
+      /\bINR\b/i.test(confirmedConstraintHint)
+    ) {
       suggestedCurrency = 'INR';
-    } else if (confirmedConstraintHint.includes('$') || /\bUSD\b/i.test(confirmedConstraintHint)) {
+    } else if (
+      confirmedConstraintHint.includes('$') ||
+      /\bUSD\b/i.test(confirmedConstraintHint)
+    ) {
       suggestedCurrency = 'USD';
-    } else if (confirmedConstraintHint.includes('€') || /\bEUR\b/i.test(confirmedConstraintHint)) {
+    } else if (
+      confirmedConstraintHint.includes('€') ||
+      /\bEUR\b/i.test(confirmedConstraintHint)
+    ) {
       suggestedCurrency = 'EUR';
-    } else if (confirmedConstraintHint.includes('£') || /\bGBP\b/i.test(confirmedConstraintHint)) {
+    } else if (
+      confirmedConstraintHint.includes('£') ||
+      /\bGBP\b/i.test(confirmedConstraintHint)
+    ) {
       suggestedCurrency = 'GBP';
     }
   }
@@ -123,6 +333,7 @@ export function extractConfirmedBriefHints(briefFields: BriefField[]): {
     projectOverviewHint,
     confirmedConstraintHint,
     confirmedDeadlineHint,
+    confirmedDeadlineReference,
     suggestedCurrency,
   };
 }
@@ -178,7 +389,10 @@ function addDecimalsExact(a: number, b: number): number {
   return (aMinor + bMinor) / 100;
 }
 
-export function formatNumericValue(value: number, forceTwoDecimalsForCents = true): string {
+export function formatNumericValue(
+  value: number,
+  forceTwoDecimalsForCents = true
+): string {
   const hasFraction = !Number.isInteger(value);
   return value.toLocaleString('en-US', {
     minimumFractionDigits: forceTwoDecimalsForCents && hasFraction ? 2 : 0,
@@ -206,7 +420,10 @@ export function formatEffortAmount(amount: number, unit: EffortUnit): string {
   return `${formattedNum} ${amount === 1 ? 'working day' : 'working days'}`;
 }
 
-function buildMissingMetric(label: string, sourceLabel = 'Not provided'): ImpactMetricDisplay {
+function buildMissingMetric(
+  label: string,
+  sourceLabel = 'Not provided'
+): ImpactMetricDisplay {
   return {
     label,
     value: null,
@@ -226,7 +443,9 @@ export function calculateImpactTotals(
     assessment.originalBudgetInput,
     'Original budget'
   );
-  if (origBudgetParsed.error) errors.originalBudgetInput = origBudgetParsed.error;
+  if (origBudgetParsed.error) {
+    errors.originalBudgetInput = origBudgetParsed.error;
+  }
 
   const addCostParsed = parseOptionalNonNegativeNumber(
     assessment.additionalCostInput,
@@ -238,7 +457,9 @@ export function calculateImpactTotals(
     assessment.originalEffortInput,
     'Original effort'
   );
-  if (origEffortParsed.error) errors.originalEffortInput = origEffortParsed.error;
+  if (origEffortParsed.error) {
+    errors.originalEffortInput = origEffortParsed.error;
+  }
 
   const addEffortParsed = parseOptionalNonNegativeNumber(
     assessment.additionalEffortInput,
@@ -246,12 +467,31 @@ export function calculateImpactTotals(
   );
   if (addEffortParsed.error) errors.additionalEffortInput = addEffortParsed.error;
 
+  const origDeadlineParsed = parseOptionalCalendarDate(
+    assessment.originalDeadlineInput,
+    'Original deadline'
+  );
+  if (origDeadlineParsed.error) {
+    errors.originalDeadlineInput = origDeadlineParsed.error;
+  }
+
+  const revDeadlineParsed = parseOptionalCalendarDate(
+    assessment.revisedDeadlineInput,
+    'Revised deadline'
+  );
+  if (revDeadlineParsed.error) {
+    errors.revisedDeadlineInput = revDeadlineParsed.error;
+  }
+
   const originalBudget: ImpactMetricDisplay =
     origBudgetParsed.value !== null
       ? {
           label: 'Original budget',
           value: origBudgetParsed.value,
-          formattedValue: formatCurrencyAmount(origBudgetParsed.value, cleanCurrency),
+          formattedValue: formatCurrencyAmount(
+            origBudgetParsed.value,
+            cleanCurrency
+          ),
           source: 'user_entered',
           sourceLabel: 'Entered by freelancer',
         }
@@ -262,7 +502,10 @@ export function calculateImpactTotals(
       ? {
           label: 'Additional cost',
           value: addCostParsed.value,
-          formattedValue: formatCurrencyAmount(addCostParsed.value, cleanCurrency),
+          formattedValue: formatCurrencyAmount(
+            addCostParsed.value,
+            cleanCurrency
+          ),
           source: 'user_entered',
           sourceLabel: 'Entered by freelancer',
         }
@@ -270,7 +513,10 @@ export function calculateImpactTotals(
 
   let revisedBudget: ImpactMetricDisplay;
   if (origBudgetParsed.value !== null && addCostParsed.value !== null) {
-    const revisedAmount = addDecimalsExact(origBudgetParsed.value, addCostParsed.value);
+    const revisedAmount = addDecimalsExact(
+      origBudgetParsed.value,
+      addCostParsed.value
+    );
     revisedBudget = {
       label: 'Revised total budget',
       value: revisedAmount,
@@ -292,7 +538,10 @@ export function calculateImpactTotals(
       ? {
           label: 'Original effort',
           value: origEffortParsed.value,
-          formattedValue: formatEffortAmount(origEffortParsed.value, assessment.effortUnit),
+          formattedValue: formatEffortAmount(
+            origEffortParsed.value,
+            assessment.effortUnit
+          ),
           source: 'user_entered',
           sourceLabel: 'Entered by freelancer',
         }
@@ -303,7 +552,10 @@ export function calculateImpactTotals(
       ? {
           label: 'Additional effort',
           value: addEffortParsed.value,
-          formattedValue: formatEffortAmount(addEffortParsed.value, assessment.effortUnit),
+          formattedValue: formatEffortAmount(
+            addEffortParsed.value,
+            assessment.effortUnit
+          ),
           source: 'user_entered',
           sourceLabel: 'Entered by freelancer',
         }
@@ -318,7 +570,10 @@ export function calculateImpactTotals(
     revisedEffort = {
       label: 'Revised total effort',
       value: revisedHoursOrDays,
-      formattedValue: formatEffortAmount(revisedHoursOrDays, assessment.effortUnit),
+      formattedValue: formatEffortAmount(
+        revisedHoursOrDays,
+        assessment.effortUnit
+      ),
       source: 'system_calculated',
       sourceLabel: 'System-calculated (Original + Additional)',
     };
@@ -331,8 +586,42 @@ export function calculateImpactTotals(
     );
   }
 
-  const origDeadlineClean = assessment.originalDeadlineInput.trim();
-  const revDeadlineClean = assessment.revisedDeadlineInput.trim();
+  // Deadlines are strictly manual user inputs—never auto-calculated from effort estimates.
+  const originalDeadline = origDeadlineParsed.error
+    ? {
+        value: 'Invalid date',
+        source: 'not_provided' as const,
+        sourceLabel: 'Invalid calendar date',
+      }
+    : origDeadlineParsed.value
+      ? {
+          value: origDeadlineParsed.value,
+          source: 'user_entered' as const,
+          sourceLabel: 'Manual date (entered by freelancer)',
+        }
+      : {
+          value: 'Not provided',
+          source: 'not_provided' as const,
+          sourceLabel: 'Not provided',
+        };
+
+  const revisedDeadline = revDeadlineParsed.error
+    ? {
+        value: 'Invalid date',
+        source: 'not_provided' as const,
+        sourceLabel: 'Invalid calendar date',
+      }
+    : revDeadlineParsed.value
+      ? {
+          value: revDeadlineParsed.value,
+          source: 'user_entered' as const,
+          sourceLabel: 'Manual date (entered by freelancer)',
+        }
+      : {
+          value: 'Not provided',
+          source: 'not_provided' as const,
+          sourceLabel: 'Not provided',
+        };
 
   return {
     isValid: Object.keys(errors).length === 0,
@@ -345,28 +634,8 @@ export function calculateImpactTotals(
     originalEffort,
     additionalEffort,
     revisedEffort,
-    originalDeadline: origDeadlineClean
-      ? {
-          value: origDeadlineClean,
-          source: 'user_entered',
-          sourceLabel: 'Entered by freelancer',
-        }
-      : {
-          value: 'Not provided',
-          source: 'not_provided',
-          sourceLabel: 'Not provided',
-        },
-    revisedDeadline: revDeadlineClean
-      ? {
-          value: revDeadlineClean,
-          source: 'user_entered',
-          sourceLabel: 'Entered by freelancer',
-        }
-      : {
-          value: 'Not provided',
-          source: 'not_provided',
-          sourceLabel: 'Not provided',
-        },
+    originalDeadline,
+    revisedDeadline,
   };
 }
 
@@ -378,7 +647,10 @@ export function calculateImpactTotals(
 export function getAcceptedScopeChangeRecords(
   scopeSession: ScopeChangeSessionState
 ): AcceptedScopeChangeRecord[] {
-  if (scopeSession.acceptedChanges && scopeSession.acceptedChanges.length > 0) {
+  if (
+    scopeSession.acceptedChanges &&
+    scopeSession.acceptedChanges.length > 0
+  ) {
     return scopeSession.acceptedChanges.filter(
       (rec) =>
         rec.reviewStatus === 'accepted' &&
@@ -446,9 +718,12 @@ export function hasChangeRequestDivergedFromRevision(params: {
     snap.effortUnit !== assessment.effortUnit ||
     snap.originalEffortInput.trim() !== assessment.originalEffortInput.trim() ||
     snap.additionalEffortInput.trim() !== assessment.additionalEffortInput.trim() ||
-    snap.originalDeadlineInput.trim() !== assessment.originalDeadlineInput.trim() ||
-    snap.revisedDeadlineInput.trim() !== assessment.revisedDeadlineInput.trim() ||
-    snap.resourcesOrDependencies.trim() !== assessment.resourcesOrDependencies.trim() ||
+    snap.originalDeadlineInput.trim() !==
+      assessment.originalDeadlineInput.trim() ||
+    snap.revisedDeadlineInput.trim() !==
+      assessment.revisedDeadlineInput.trim() ||
+    snap.resourcesOrDependencies.trim() !==
+      assessment.resourcesOrDependencies.trim() ||
     snap.notesAndAssumptions.trim() !== assessment.notesAndAssumptions.trim()
   );
 }
@@ -467,7 +742,9 @@ export function getUnresolvedClarificationItems(params: {
   }
 
   for (const c of params.scopeSession.result?.changes ?? []) {
-    if (params.scopeSession.reviewDecisions[c.id] === 'kept_for_clarification') {
+    if (
+      params.scopeSession.reviewDecisions[c.id] === 'kept_for_clarification'
+    ) {
       items.push(
         `${c.id} (Scope change kept for clarification): ${c.title} — "${c.evidence.quote}"`
       );
@@ -499,7 +776,9 @@ export function buildOriginalBaselineScopeSnapshot(params: {
   }
 
   for (const q of params.questions) {
-    if (getQuestionStatus(q) !== 'decision_confirmed' || !q.answer.trim()) continue;
+    if (getQuestionStatus(q) !== 'decision_confirmed' || !q.answer.trim()) {
+      continue;
+    }
     const key = `${q.category}::${q.answer.toLowerCase().trim()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -549,7 +828,9 @@ export function buildChangeRequestDocument(params: {
     scopeSession,
   });
 
-  const originalDeliverables = analysis.deliverables.filter((d) => d.is_confirmed);
+  const originalDeliverables = analysis.deliverables.filter(
+    (d) => d.is_confirmed
+  );
   const revisedDeliverables = deliverables.filter((d) => d.is_confirmed);
 
   const projectName = assessment.projectName.trim() || 'Not provided';
@@ -558,13 +839,29 @@ export function buildChangeRequestDocument(params: {
   const notesAndAssumptions =
     assessment.notesAndAssumptions.trim() || 'Not provided';
 
+  const requiresReapproval =
+    hasUnsavedRevisionChanges &&
+    (approvalState.status === 'approved' ||
+      approvalState.status === 'awaiting_client_approval');
+
   const isClientApproved =
     approvalState.status === 'approved' && !hasUnsavedRevisionChanges;
+  const effectiveStatus: ApprovalStatus = isClientApproved
+    ? 'approved'
+    : requiresReapproval
+      ? 'revision_requested'
+      : approvalState.status;
+
   const approvalNotice = isClientApproved
     ? 'Manually marked Approved by freelancer based on client confirmation (non-legally-binding record; no electronic signature).'
-    : hasUnsavedRevisionChanges && approvalState.status === 'approved'
-      ? 'Scope or estimates modified since last approved revision — save a new revision and re-submit for client approval.'
-      : `Status: ${APPROVAL_STATUS_LABELS[approvalState.status]} — Generating or exporting this document does not constitute client approval.`;
+    : requiresReapproval
+      ? 'Scope or estimates modified since last revision — save a new revision and re-submit for client approval.'
+      : `Status: ${APPROVAL_STATUS_LABELS[effectiveStatus]} — Generating or exporting this document does not constitute client approval.`;
+
+  const effectiveApprovalDate =
+    effectiveStatus === 'approved' || effectiveStatus === 'rejected'
+      ? approvalState.approvalDate.trim() || null
+      : null;
 
   return {
     projectName,
@@ -578,12 +875,8 @@ export function buildChangeRequestDocument(params: {
     resourcesOrDependencies,
     notesAndAssumptions,
     itemsRequiringClarification,
-    approvalStatus: isClientApproved
-      ? 'approved'
-      : hasUnsavedRevisionChanges && approvalState.status === 'approved'
-        ? 'revision_requested'
-        : approvalState.status,
-    approvalDate: isClientApproved ? approvalState.approvalDate.trim() || null : approvalState.status === 'approved' ? null : approvalState.approvalDate.trim() || null,
+    approvalStatus: effectiveStatus,
+    approvalDate: effectiveApprovalDate,
     approvalNotes: approvalState.approvalNotes.trim() || null,
     isClientApproved,
     approvalNotice,
@@ -674,12 +967,7 @@ export function isValidIsoCalendarDate(dateStr: string): boolean {
   const trimmed = dateStr.trim();
   if (!ISO_DATE_REGEX.test(trimmed)) return false;
   const [y, m, d] = trimmed.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
+  return isValidCalendarParts(y, m, d);
 }
 
 export function canTransitionApprovalStatus(
@@ -755,13 +1043,15 @@ export function transitionApprovalStatus(params: {
     if (!cleanDate) {
       return {
         ok: false,
-        error: 'Enter the date the client approved this change request (YYYY-MM-DD).',
+        error:
+          'Enter the date the client approved this change request (YYYY-MM-DD).',
       };
     }
     if (!isValidIsoCalendarDate(cleanDate)) {
       return {
         ok: false,
-        error: 'Approval date must be a valid calendar date in YYYY-MM-DD format.',
+        error:
+          'Approval date must be a valid calendar date in YYYY-MM-DD format.',
       };
     }
   } else if (cleanDate && !isValidIsoCalendarDate(cleanDate)) {
@@ -771,6 +1061,12 @@ export function transitionApprovalStatus(params: {
     };
   }
 
+  // Only decision statuses ('approved', 'rejected') retain an explicit decision date;
+  // resetting to 'draft', 'awaiting_client_approval', or 'revision_requested' clears
+  // stale dates on the active state while leaving prior approvalHistory entries intact.
+  const storesDecisionDate =
+    nextStatus === 'approved' || nextStatus === 'rejected';
+  const storedDate = storesDecisionDate ? cleanDate : '';
   const cleanNotes = approvalNotes.trim();
   const nextSeq = existingHistory.length + 1;
   const entry: ApprovalHistoryEntry = {
@@ -780,7 +1076,7 @@ export function transitionApprovalStatus(params: {
     toStatus: nextStatus,
     changeRequestVersionId: activeRevision?.id ?? null,
     changeRequestVersionLabel: activeRevision?.label ?? null,
-    approvalDate: cleanDate || null,
+    approvalDate: storedDate || null,
     notes: cleanNotes || null,
     recordedBy: 'freelancer_manual',
   };
@@ -789,7 +1085,7 @@ export function transitionApprovalStatus(params: {
     ok: true,
     nextApprovalState: {
       status: nextStatus,
-      approvalDate: cleanDate,
+      approvalDate: storedDate,
       approvalNotes: cleanNotes,
       lastUpdatedAt: nowIso,
     },

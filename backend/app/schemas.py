@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -47,6 +47,9 @@ ALL_CATEGORIES: list[DecisionCategory] = [
     "definition_of_done",
 ]
 
+BoundedShortStr = Annotated[str, Field(max_length=120)]
+BoundedTextStr = Annotated[str, Field(max_length=1000)]
+
 
 class AnalyzeRequest(BaseModel):
     request: str = Field(..., description="Original client project request text")
@@ -66,70 +69,76 @@ class LLMExtractionItem(BaseModel):
 
 
 class LLMExtractionResponse(BaseModel):
-    items: list[LLMExtractionItem] = Field(default_factory=list)
+    items: list[LLMExtractionItem] = Field(default_factory=list, max_length=150)
 
 
 class EvidenceSpan(BaseModel):
-    quote: str
-    start: int
-    end: int
+    quote: str = Field(..., max_length=2000)
+    start: int = Field(..., ge=0)
+    end: int = Field(..., ge=0)
     verified: bool
     claim_supported: bool = True
-    support_reason: str | None = None
+    support_reason: str | None = Field(default=None, max_length=600)
 
 
 class Finding(BaseModel):
-    id: str
+    id: str = Field(..., max_length=60)
     status: FindingStatus
-    title: str
-    description: str
+    title: str = Field(..., max_length=500)
+    description: str = Field(..., max_length=2000)
     category: DecisionCategory
-    category_label: str
+    category_label: str = Field(..., max_length=100)
     priority: Priority
     evidence: EvidenceSpan | None = None
-    reason: str | None = None
-    related_question_id: str | None = None
-    related_question_text: str | None = None
+    reason: str | None = Field(default=None, max_length=1000)
+    related_question_id: str | None = Field(default=None, max_length=60)
+    related_question_text: str | None = Field(default=None, max_length=1000)
     downgraded: bool = False
-    user_answer: str | None = None
+    user_answer: str | None = Field(default=None, max_length=2000)
     resolved_by_user: bool = False
 
 
 class VagueTermHit(BaseModel):
-    phrase: str
-    start: int
-    end: int
-    reason: str
-    clarification_needed: str
+    phrase: str = Field(..., max_length=200)
+    start: int = Field(..., ge=0)
+    end: int = Field(..., ge=0)
+    reason: str = Field(..., max_length=500)
+    clarification_needed: str = Field(..., max_length=500)
 
 
 class ClarificationHistoryEntry(BaseModel):
-    timestamp: str
-    answer: str
+    timestamp: str = Field(..., max_length=80)
+    answer: str = Field(..., max_length=2000)
     status: ClarificationStatus
-    note: str | None = None
-    follow_up_question: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    follow_up_question: str | None = Field(default=None, max_length=1000)
 
 
 class ClarificationQuestion(BaseModel):
-    id: str
-    question: str
-    reason: str
-    finding_ids: list[str]
+    id: str = Field(..., max_length=60)
+    question: str = Field(..., max_length=1000)
+    reason: str = Field(..., max_length=1000)
+    finding_ids: list[BoundedShortStr] = Field(default_factory=list, max_length=50)
     category: DecisionCategory
     priority: Priority
-    answer: str = ""
+    answer: str = Field(default="", max_length=4000)
     resolved: bool = False
     clarification_status: ClarificationStatus = "awaiting_answer"
-    clarification_note: str | None = None
-    follow_up_question: str | None = None
+    clarification_note: str | None = Field(default=None, max_length=1000)
+    follow_up_question: str | None = Field(default=None, max_length=1000)
     is_incomplete: bool = False
     is_contradictory: bool = False
-    parent_question_id: str | None = None
-    target_missing_parts: list[str] = Field(default_factory=list)
-    unresolved_parts: list[str] = Field(default_factory=list)
-    follow_up_seq: int = 0
-    history: list[ClarificationHistoryEntry] = Field(default_factory=list)
+    parent_question_id: str | None = Field(default=None, max_length=60)
+    target_missing_parts: list[BoundedShortStr] = Field(
+        default_factory=list, max_length=20
+    )
+    unresolved_parts: list[BoundedShortStr] = Field(
+        default_factory=list, max_length=20
+    )
+    follow_up_seq: int = Field(default=0, ge=0, le=1000)
+    history: list[ClarificationHistoryEntry] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 class ClarifyEvaluateRequest(BaseModel):
@@ -137,11 +146,17 @@ class ClarifyEvaluateRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=600)
     category: DecisionCategory
     answer: str = Field(default="", max_length=2000)
-    confirmed_items: list[str] = Field(default_factory=list)
-    confirmed_answers: dict[str, str] = Field(default_factory=dict)
-    parent_question: str | None = None
-    parent_answer: str | None = None
-    target_missing_parts: list[str] = Field(default_factory=list)
+    confirmed_items: list[BoundedTextStr] = Field(
+        default_factory=list, max_length=150
+    )
+    confirmed_answers: dict[BoundedShortStr, BoundedTextStr] = Field(
+        default_factory=dict, max_length=150
+    )
+    parent_question: str | None = Field(default=None, max_length=600)
+    parent_answer: str | None = Field(default=None, max_length=2000)
+    target_missing_parts: list[BoundedShortStr] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class ClarifyEvaluateResponse(BaseModel):
@@ -156,22 +171,26 @@ class ClarifyEvaluateResponse(BaseModel):
 
 
 class BriefField(BaseModel):
-    key: str
-    label: str
-    value: str
+    key: str = Field(..., min_length=1, max_length=80)
+    label: str = Field(..., min_length=1, max_length=120)
+    value: str = Field(..., max_length=5000)
     is_confirmed: bool
-    source_finding_ids: list[str] = Field(default_factory=list)
-    asked_in_question_ids: list[str] = Field(default_factory=list)
-    client_hint: str | None = None
+    source_finding_ids: list[BoundedShortStr] = Field(
+        default_factory=list, max_length=100
+    )
+    asked_in_question_ids: list[BoundedShortStr] = Field(
+        default_factory=list, max_length=100
+    )
+    client_hint: str | None = Field(default=None, max_length=1000)
     edited_by_user: bool = False
-    answered_by_question_id: str | None = None
+    answered_by_question_id: str | None = Field(default=None, max_length=60)
 
 
 class DeliverableItem(BaseModel):
-    id: str
-    text: str
-    finding_id: str | None = None
-    quote: str | None = None
+    id: str = Field(..., min_length=1, max_length=60)
+    text: str = Field(..., max_length=1000)
+    finding_id: str | None = Field(default=None, max_length=60)
+    quote: str | None = Field(default=None, max_length=1000)
     is_confirmed: bool = True
     completed: bool = False
 
@@ -374,17 +393,31 @@ class ChangeRequestExportRequest(BaseModel):
     project_name: str = Field(default="Not provided", min_length=1, max_length=200)
     version_label: str = Field(default="CR-v1", min_length=1, max_length=40)
     created_at: str = Field(..., min_length=1, max_length=60)
-    original_scope: list[str] = Field(default_factory=list, max_length=150)
+    original_scope: list[BoundedTextStr] = Field(
+        default_factory=list, max_length=150
+    )
     accepted_changes: list[ChangeRequestAcceptedChange] = Field(
         default_factory=list, max_length=150
     )
-    original_deliverables: list[str] = Field(default_factory=list, max_length=150)
-    revised_deliverables: list[str] = Field(default_factory=list, max_length=150)
+    original_deliverables: list[BoundedTextStr] = Field(
+        default_factory=list, max_length=150
+    )
+    revised_deliverables: list[BoundedTextStr] = Field(
+        default_factory=list, max_length=150
+    )
     currency: str = Field(default="", max_length=16)
-    original_budget_amount: float | None = Field(default=None, ge=0)
-    additional_cost_amount: float | None = Field(default=None, ge=0)
-    original_effort_amount: float | None = Field(default=None, ge=0)
-    additional_effort_amount: float | None = Field(default=None, ge=0)
+    original_budget_amount: float | None = Field(
+        default=None, ge=0, le=1e12, allow_inf_nan=False
+    )
+    additional_cost_amount: float | None = Field(
+        default=None, ge=0, le=1e12, allow_inf_nan=False
+    )
+    original_effort_amount: float | None = Field(
+        default=None, ge=0, le=1e9, allow_inf_nan=False
+    )
+    additional_effort_amount: float | None = Field(
+        default=None, ge=0, le=1e9, allow_inf_nan=False
+    )
     original_budget: ChangeRequestMetricItem
     additional_cost: ChangeRequestMetricItem
     revised_budget: ChangeRequestMetricItem
@@ -395,7 +428,7 @@ class ChangeRequestExportRequest(BaseModel):
     revised_deadline: str = Field(default="Not provided", max_length=120)
     resources_or_dependencies: str = Field(default="Not provided", max_length=2000)
     notes_and_assumptions: str = Field(default="Not provided", max_length=2000)
-    items_requiring_clarification: list[str] = Field(
+    items_requiring_clarification: list[BoundedTextStr] = Field(
         default_factory=list, max_length=150
     )
     approval_status: ApprovalStatus = "draft"

@@ -21,6 +21,7 @@ import type {
   ScopeReviewStatus,
 } from '../types/analysis';
 import { MAX_SCOPE_MESSAGE_CHARS, validateScopeMessage } from '../utils/scopeChanges';
+import { getAcceptedScopeChangeRecords } from '../utils/scopeImpact';
 
 interface ScopeChangesPanelProps {
   baselineItems: ScopeBaselineItem[];
@@ -121,9 +122,10 @@ export default function ScopeChangesPanel({
   const pendingCount = changes.filter(
     (c) => (reviewDecisions[c.id] ?? 'pending') === 'pending'
   ).length;
-  const acceptedCount = changes.filter(
+  const acceptedInResultCount = changes.filter(
     (c) => reviewDecisions[c.id] === 'accepted'
   ).length;
+  const totalAcceptedCount = getAcceptedScopeChangeRecords(scopeSession).length;
 
   return (
     <main
@@ -333,17 +335,17 @@ export default function ScopeChangesPanel({
                     {pendingCount} pending
                   </span>
                   <span className="px-2 py-0.5 rounded bg-plum text-cream font-mono">
-                    {acceptedCount} accepted
+                    {acceptedInResultCount} accepted
                   </span>
                 </div>
               )}
               {onGoToImpact && (
                 <button
                   type="button"
-                  disabled={acceptedCount === 0}
+                  disabled={totalAcceptedCount === 0}
                   onClick={onGoToImpact}
                   title={
-                    acceptedCount === 0
+                    totalAcceptedCount === 0
                       ? 'Accept at least one scope change to assess impact'
                       : 'Assess effort, cost, and timeline impact of accepted changes'
                   }
@@ -368,7 +370,7 @@ export default function ScopeChangesPanel({
                   <span>{actionNotice}</span>
                 </span>
                 <div className="flex flex-wrap items-center gap-3">
-                  {onGoToImpact && acceptedCount > 0 && (
+                  {onGoToImpact && totalAcceptedCount > 0 && (
                     <button
                       type="button"
                       onClick={onGoToImpact}

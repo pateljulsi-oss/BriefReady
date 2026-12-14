@@ -334,12 +334,31 @@ describe('Clarification answer evaluation & brief protection', () => {
     expect(pagesEval.canConfirm).toBe(false);
   });
 
-  it('rejects irrelevant or generic non-answers such as "ok" or non-date text for deadline', () => {
+  it('rejects irrelevant or generic non-answers and invalid calendar dates for deadlines', () => {
     const state = makeSampleState();
 
     expect(classifyClarificationAnswer(state.questions[0], 'ok').canConfirm).toBe(false);
     expect(classifyClarificationAnswer(state.questions[1], 'blue theme').canConfirm).toBe(false);
     expect(classifyClarificationAnswer(state.questions[0], '5').canConfirm).toBe(false);
+
+    for (const invalidDate of [
+      'February 30, 2027',
+      '2027-02-29',
+      'April 31, 2027',
+      '02/30/2027',
+      '2027-13-01',
+    ]) {
+      const res = classifyClarificationAnswer(state.questions[1], invalidDate);
+      expect(res.canConfirm).toBe(false);
+      expect(res.status).toBe('needs_clarification');
+      expect(res.reason).toContain('Invalid calendar date');
+    }
+
+    // Valid leap-year date and valid timeframe still confirm cleanly
+    expect(classifyClarificationAnswer(state.questions[1], 'February 29, 2028').canConfirm).toBe(
+      true
+    );
+    expect(classifyClarificationAnswer(state.questions[1], 'within 6 weeks').canConfirm).toBe(true);
   });
 
   it('confirms definitive answers and updates only the linked finding & brief field', () => {

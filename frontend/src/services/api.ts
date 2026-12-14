@@ -11,11 +11,17 @@ import type {
   ScopeCompareResponsePayload,
 } from '../types/analysis';
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
-)
-  .trim()
-  .replace(/\/+$/, '');
+function resolveApiBaseUrl(): string {
+  const raw = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000')
+    .trim()
+    .replace(/\/+$/, '');
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  return 'http://127.0.0.1:8000';
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 
 const REQUEST_TIMEOUT_MS = 30000;
 
@@ -28,6 +34,41 @@ export class ApiError extends Error {
     this.status = status;
     this.isCancelled = isCancelled;
   }
+}
+
+async function extractErrorDetail(
+  response: Response,
+  fallback: string
+): Promise<string> {
+  try {
+    const errorData = (await response.json()) as { detail?: unknown };
+    const detail = errorData?.detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim();
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const messages = detail
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          if (
+            item &&
+            typeof item === 'object' &&
+            'msg' in item &&
+            typeof (item as { msg?: unknown }).msg === 'string'
+          ) {
+            return (item as { msg: string }).msg.trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (messages.length > 0) {
+        return messages.join('; ');
+      }
+    }
+  } catch {
+    // Non-JSON error body
+  }
+  return fallback;
 }
 
 function buildUnreachableMessage(
@@ -69,13 +110,10 @@ export async function analyzeRequest(
     });
 
     if (!response.ok) {
-      let detail = 'Analysis failed. Please check your input and try again.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Non-JSON error body
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Analysis failed. Please check your input and try again.'
+      );
       throw new ApiError(detail, response.status);
     }
 
@@ -110,7 +148,11 @@ export async function analyzeRequestStream(
 
   if (externalSignal) {
     if (externalSignal.aborted) {
-      throw new ApiError('Analysis cancelled. Your request text has been preserved.', 0, true);
+      throw new ApiError(
+        'Analysis cancelled. Your request text has been preserved.',
+        0,
+        true
+      );
     }
     externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -119,6 +161,8 @@ export async function analyzeRequestStream(
     abortReason = 'timeout';
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
     onProgress('connecting', 'Sending request to BriefReady backend...');
@@ -130,13 +174,10 @@ export async function analyzeRequestStream(
     });
 
     if (!response.ok) {
-      let detail = 'Analysis failed. Please check your input and try again.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Non-JSON error body
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Analysis failed. Please check your input and try again.'
+      );
       throw new ApiError(detail, response.status);
     }
 
@@ -144,7 +185,7 @@ export async function analyzeRequestStream(
       return await analyzeRequest(requestText, demoMode);
     }
 
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let finalResult: AnalyzeResponse | null = null;
@@ -177,10 +218,11 @@ export async function analyzeRequestStream(
       if (payload.type === 'progress' && payload.message) {
         onProgress(payload.stage ?? 'working', payload.message);
       } else if (payload.type === 'error') {
-        throw new ApiError(
-          payload.detail || 'Analysis failed.',
-          payload.status ?? 502
-        );
+        const msg =
+          typeof payload.detail === 'string' && payload.detail.trim()
+            ? payload.detail.trim()
+            : 'Analysis failed.';
+        throw new ApiError(msg, payload.status ?? 502);
       } else if (payload.type === 'complete' && payload.result) {
         finalResult = payload.result;
       }
@@ -235,6 +277,9 @@ export async function analyzeRequestStream(
     if (externalSignal) {
       externalSignal.removeEventListener('abort', onExternalAbort);
     }
+    if (reader) {
+      reader.cancel().catch(() => {});
+    }
   }
 }
 
@@ -253,13 +298,10 @@ export async function evaluateClarificationOnServer(
     });
 
     if (!response.ok) {
-      let detail = 'Could not evaluate clarification response.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Ignore non-JSON
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Could not evaluate clarification response.'
+      );
       throw new ApiError(detail, response.status);
     }
 
@@ -287,13 +329,10 @@ export async function compareScopeChanges(
     });
 
     if (!response.ok) {
-      let detail = 'Scope comparison failed. Please check your message and try again.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Ignore non-JSON
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Scope comparison failed. Please check your message and try again.'
+      );
       throw new ApiError(detail, response.status);
     }
 
@@ -339,17 +378,26 @@ export async function downloadBriefPdf(payload: PdfExportPayload): Promise<Blob>
     });
 
     if (!response.ok) {
-      let detail = 'Could not generate PDF brief.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Ignore
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Could not generate PDF brief.'
+      );
       throw new ApiError(detail, response.status);
     }
 
-    return await response.blob();
+    const contentType = response.headers?.get?.('content-type') ?? '';
+    if (contentType && !contentType.toLowerCase().includes('pdf')) {
+      throw new ApiError(
+        'Backend returned an unexpected non-PDF response while exporting the brief.',
+        502
+      );
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new ApiError('Backend returned an empty PDF file.', 502);
+    }
+    return blob;
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -376,21 +424,33 @@ export async function downloadChangeRequestPdf(
     });
 
     if (!response.ok) {
-      let detail = 'Could not generate Change Request PDF.';
-      try {
-        const errorData = (await response.json()) as { detail?: string };
-        if (errorData.detail) detail = errorData.detail;
-      } catch {
-        // Ignore
-      }
+      const detail = await extractErrorDetail(
+        response,
+        'Could not generate Change Request PDF.'
+      );
       throw new ApiError(detail, response.status);
     }
 
-    return await response.blob();
+    const contentType = response.headers?.get?.('content-type') ?? '';
+    if (contentType && !contentType.toLowerCase().includes('pdf')) {
+      throw new ApiError(
+        'Backend returned an unexpected non-PDF response while exporting the Change Request.',
+        502
+      );
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new ApiError('Backend returned an empty Change Request PDF file.', 502);
+    }
+    return blob;
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('Change Request PDF export timed out. Please try again.', 504);
+      throw new ApiError(
+        'Change Request PDF export timed out. Please try again.',
+        504
+      );
     }
     throw new ApiError(buildUnreachableMessage('change_request_pdf'), 0);
   } finally {
@@ -399,10 +459,16 @@ export async function downloadChangeRequestPdf(
 }
 
 export async function checkHealth(): Promise<boolean> {
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort('timeout'), 5000);
   try {
-    const response = await fetch(`${API_BASE_URL}/health`);
+    const response = await fetch(`${API_BASE_URL}/health`, {
+      signal: controller.signal,
+    });
     return response.ok;
   } catch {
     return false;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
   }
 }

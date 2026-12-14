@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from io import BytesIO
+import re
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -15,7 +16,11 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from app.clarify import evaluate_clarification_answer
+from app.clarify import (
+    MONTH_INDEX,
+    evaluate_clarification_answer,
+    is_real_calendar_date,
+)
 from app.evidence import (
     _flag_internal_contradictions,
     _spans_overlap,
@@ -54,6 +59,23 @@ APPROVAL_STATUS_DISPLAY: dict[ApprovalStatus, str] = {
     "rejected": "Rejected",
     "revision_requested": "Revision Requested",
 }
+
+_DEADLINE_YEAR_FIRST = re.compile(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$")
+_DEADLINE_MDY = re.compile(
+    r"^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,\s*|\s+)(\d{4})$",
+    flags=re.IGNORECASE,
+)
+_DEADLINE_DMY = re.compile(
+    r"^(\d{1,2})(?:st|nd|rd|th)?\s+"
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:\s*,\s*|\s+)(\d{4})$",
+    flags=re.IGNORECASE,
+)
+_XML_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LONG_UNBROKEN_TOKEN = re.compile(r"\S{65,}")
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -104,12 +126,54 @@ class ChangeRequestCanvas(NumberedCanvas):
     )
 
 
-def _safe_text(value: str | None) -> str:
-    """Escape XML entities and coerce characters outside cp1252 safely for ReportLab Helvetica."""
+def _wrap_long_tokens(text: str, width: int = 60) -> str:
+    def _split_match(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        return " ".join(tok[i : i + width] for i in range(0, len(tok), width))
+
+    return _LONG_UNBROKEN_TOKEN.sub(_split_match, text)
+
+
+def _safe_text(value: str | None, max_chars: int | None = None) -> str:
+    """
+    Strip XML-illegal control characters, wrap extreme unbroken tokens, coerce
+    characters safely for ReportLab Helvetica, and escape XML entities.
+    """
     if not value:
         return ""
-    latin_safe = value.encode("cp1252", errors="replace").decode("cp1252")
+    cleaned = _XML_CONTROL_CHARS.sub("", value)
+    if max_chars is not None and len(cleaned) > max_chars:
+        cleaned = f"{cleaned[:max_chars].rstrip()}... [truncated for PDF layout]"
+    wrapped = _wrap_long_tokens(cleaned)
+    latin_safe = wrapped.encode("cp1252", errors="replace").decode("cp1252")
     return escape(latin_safe).replace("\n", "<br/>")
+
+
+def _chunk_text_for_table_rows(text: str, chunk_size: int = 750) -> list[str]:
+    """
+    Split long prose into bounded multi-row chunks so ReportLab tables can break
+    cleanly across pages without hitting single-cell LayoutError.
+    """
+    if not text.strip():
+        return [text]
+
+    chunks: list[str] = []
+    for paragraph in text.split("\n"):
+        if len(paragraph) <= chunk_size:
+            chunks.append(paragraph)
+            continue
+
+        remaining = paragraph
+        while len(remaining) > chunk_size:
+            split_idx = remaining.rfind(" ", 0, chunk_size)
+            if split_idx <= chunk_size // 3:
+                split_idx = chunk_size
+            chunks.append(remaining[:split_idx].rstrip())
+            remaining = remaining[split_idx:].lstrip()
+        if remaining:
+            chunks.append(remaining)
+
+    return chunks or [text]
 
 
 def _evaluate_question_for_export(
@@ -734,7 +798,8 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
             Paragraph(
                 _safe_text(
                     f"Generated {generated_at}{version_tag} | {payload.mode_label} | "
-                    f"{payload.resolved_count} of {payload.total_count} decision categories settled"
+                    f"{payload.resolved_count} of {payload.total_count} decision categories settled",
+                    max_chars=300,
                 ),
                 style_subtitle,
             )
@@ -759,16 +824,20 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
     story.append(Spacer(1, 8))
 
     if downgraded_notes:
-        notice_lines = [
-            "<b>Server Evidence Revalidation Notice:</b> The following item(s) failed backend "
-            "quote, claim, or clarification verification during PDF export and were downgraded to Unclear / To be confirmed:"
+        notice_rows = [
+            [
+                Paragraph(
+                    "<b>Server Evidence Revalidation Notice:</b> The following item(s) failed backend "
+                    "quote, claim, or clarification verification during PDF export and were downgraded to Unclear / To be confirmed:",
+                    style_body,
+                )
+            ]
         ]
-        for note in downgraded_notes:
-            notice_lines.append(f"&bull; {_safe_text(note)}")
-        notice_box = Table(
-            [[Paragraph("<br/>".join(notice_lines), style_body)]],
-            colWidths=[usable_width],
-        )
+        for note in downgraded_notes[:50]:
+            notice_rows.append(
+                [Paragraph(f"&bull; {_safe_text(note, max_chars=400)}", style_body)]
+            )
+        notice_box = Table(notice_rows, colWidths=[usable_width])
         notice_box.setStyle(
             TableStyle(
                 [
@@ -776,8 +845,10 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
                     ("BOX", (0, 0), (-1, -1), 0.75, TERRACOTTA),
                     ("LEFTPADDING", (0, 0), (-1, -1), 10),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                    ("TOPPADDING", (0, 0), (-1, -1), 7),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, 0), 7),
+                    ("BOTTOMPADDING", (0, -1), (-1, -1), 7),
+                    ("TOPPADDING", (0, 1), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -2), 2),
                 ]
             )
         )
@@ -785,10 +856,11 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         story.append(Spacer(1, 6))
 
     story.append(Paragraph("1. Original Client Request (Source of Truth)", style_h2))
-    req_box = Table(
-        [[Paragraph(_safe_text(payload.original_request), style_body)]],
-        colWidths=[usable_width],
-    )
+    req_chunks = _chunk_text_for_table_rows(payload.original_request, chunk_size=750)
+    req_rows = [
+        [Paragraph(_safe_text(chunk) or "&nbsp;", style_body)] for chunk in req_chunks
+    ]
+    req_box = Table(req_rows, colWidths=[usable_width])
     req_box.setStyle(
         TableStyle(
             [
@@ -797,8 +869,10 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
                 ("LINEBEFORE", (0, 0), (0, -1), 2.5, TERRACOTTA),
                 ("LEFTPADDING", (0, 0), (-1, -1), 10),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, 0), 8),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 8),
+                ("TOPPADDING", (0, 1), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -2), 2),
             ]
         )
     )
@@ -832,15 +906,15 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
             src = "Unresolved — To be confirmed"
 
         hint_html = (
-            f"<br/><i>Note: {_safe_text(f.client_hint)}</i>"
+            f"<br/><i>Note: {_safe_text(f.client_hint, max_chars=400)}</i>"
             if f.client_hint and not f.edited_by_user and not f.answered_by_question_id
             else ""
         )
         brief_rows.append(
             [
-                Paragraph(_safe_text(f.label), style_bold),
-                Paragraph(f"{_safe_text(val_text)}{hint_html}", val_style),
-                Paragraph(_safe_text(src), style_body),
+                Paragraph(_safe_text(f.label, max_chars=120), style_bold),
+                Paragraph(f"{_safe_text(val_text, max_chars=1800)}{hint_html}", val_style),
+                Paragraph(_safe_text(src, max_chars=300), style_body),
             ]
         )
 
@@ -891,13 +965,13 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
             )
             conf_rows.append(
                 [
-                    Paragraph(_safe_text(c.id), style_bold),
+                    Paragraph(_safe_text(c.id, max_chars=40), style_bold),
                     Paragraph(
-                        f"<b>{_safe_text(c.title)}</b><br/>{_safe_text(c.description)}",
+                        f"<b>{_safe_text(c.title, max_chars=300)}</b><br/>{_safe_text(c.description, max_chars=1200)}",
                         style_body,
                     ),
-                    Paragraph(_safe_text(c.category_label), style_body),
-                    Paragraph(_safe_text(quote_str), style_muted),
+                    Paragraph(_safe_text(c.category_label, max_chars=80), style_body),
+                    Paragraph(_safe_text(quote_str, max_chars=1000), style_muted),
                 ]
             )
         conf_table = Table(
@@ -949,24 +1023,26 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
                     else ("Unclear" if g.status == "unclear" else "Missing")
                 )
             )
-            detail_parts = [f"<b>{_safe_text(g.title)}</b>"]
+            detail_parts = [f"<b>{_safe_text(g.title, max_chars=300)}</b>"]
             if g.evidence and g.evidence.quote:
-                detail_parts.append(f'Quote: "{_safe_text(g.evidence.quote)}"')
+                detail_parts.append(
+                    f'Quote: "{_safe_text(g.evidence.quote, max_chars=600)}"'
+                )
             if g.reason:
-                detail_parts.append(f"Reason: {_safe_text(g.reason)}")
+                detail_parts.append(f"Reason: {_safe_text(g.reason, max_chars=600)}")
             elif g.description:
-                detail_parts.append(_safe_text(g.description))
+                detail_parts.append(_safe_text(g.description, max_chars=800))
             if g.resolved_by_user and g.user_answer:
                 detail_parts.append(
-                    f"<b>Approved answer:</b> {_safe_text(g.user_answer)}"
+                    f"<b>Approved answer:</b> {_safe_text(g.user_answer, max_chars=600)}"
                 )
 
             gap_rows.append(
                 [
-                    Paragraph(_safe_text(g.id), style_bold),
-                    Paragraph(_safe_text(status_lbl), style_body),
+                    Paragraph(_safe_text(g.id, max_chars=40), style_bold),
+                    Paragraph(_safe_text(status_lbl, max_chars=80), style_body),
                     Paragraph("<br/>".join(detail_parts), style_body),
-                    Paragraph(_safe_text(g.category_label), style_body),
+                    Paragraph(_safe_text(g.category_label, max_chars=80), style_body),
                 ]
             )
         gap_table = Table(
@@ -1020,10 +1096,10 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
 
             q_rows.append(
                 [
-                    Paragraph(_safe_text(q.id), style_bold),
-                    Paragraph(_safe_text(q.priority.upper()), style_body),
-                    Paragraph(_safe_text(q.question), style_body),
-                    Paragraph(_safe_text(outcome), out_style),
+                    Paragraph(_safe_text(q.id, max_chars=40), style_bold),
+                    Paragraph(_safe_text(q.priority.upper(), max_chars=20), style_body),
+                    Paragraph(_safe_text(q.question, max_chars=900), style_body),
+                    Paragraph(_safe_text(outcome, max_chars=1200), out_style),
                 ]
             )
         q_table = Table(
@@ -1083,9 +1159,9 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
 
             d_rows.append(
                 [
-                    Paragraph(_safe_text(status_text), row_style),
-                    Paragraph(_safe_text(d.text), style_body),
-                    Paragraph(_safe_text(d.finding_id or "Custom"), style_body),
+                    Paragraph(_safe_text(status_text, max_chars=80), row_style),
+                    Paragraph(_safe_text(d.text, max_chars=900), style_body),
+                    Paragraph(_safe_text(d.finding_id or "Custom", max_chars=40), style_body),
                 ]
             )
         d_table = Table(
@@ -1135,13 +1211,49 @@ def _format_currency_for_pdf(amount: float, currency: str) -> str:
     return f"{clean_cur} {num_str}"
 
 
+def _validate_manual_deadline_value(raw_value: str, field_label: str) -> str:
+    cleaned = " ".join(raw_value.strip().split())
+    if not cleaned or cleaned.lower() == "not provided":
+        return "Not provided"
+
+    m_yf = _DEADLINE_YEAR_FIRST.fullmatch(cleaned)
+    if m_yf:
+        y, mo, d = int(m_yf.group(1)), int(m_yf.group(2)), int(m_yf.group(3))
+        if not is_real_calendar_date(y, mo, d):
+            raise ValueError(f'{field_label} ("{cleaned}") is not a valid calendar date.')
+        return cleaned
+
+    m_mdy = _DEADLINE_MDY.fullmatch(cleaned)
+    if m_mdy:
+        mo = MONTH_INDEX.get(m_mdy.group(1).lower())
+        d = int(m_mdy.group(2))
+        y = int(m_mdy.group(3))
+        if not mo or not is_real_calendar_date(y, mo, d):
+            raise ValueError(f'{field_label} ("{cleaned}") is not a valid calendar date.')
+        return cleaned
+
+    m_dmy = _DEADLINE_DMY.fullmatch(cleaned)
+    if m_dmy:
+        d = int(m_dmy.group(1))
+        mo = MONTH_INDEX.get(m_dmy.group(2).lower())
+        y = int(m_dmy.group(3))
+        if not mo or not is_real_calendar_date(y, mo, d):
+            raise ValueError(f'{field_label} ("{cleaned}") is not a valid calendar date.')
+        return cleaned
+
+    raise ValueError(
+        f'{field_label} ("{cleaned}") must be a valid calendar date (e.g., May 10, 2027 or 2027-05-10).'
+    )
+
+
 def revalidate_change_request_payload(
     raw_payload: ChangeRequestExportRequest,
 ) -> ChangeRequestExportRequest:
     """
     Deterministically validate exact source-offset evidence for every accepted change,
-    enforce impact calculation provenance, and enforce non-auto-approval notices.
-    Raises ValueError if any accepted change evidence is missing, unaccepted, or mismatched.
+    validate manual calendar deadlines, enforce impact calculation provenance,
+    and enforce non-auto-approval notices.
+    Raises ValueError if any accepted change evidence or deadline is invalid.
     """
     payload = raw_payload.model_copy(deep=True)
     currency = payload.currency.strip()
@@ -1167,6 +1279,23 @@ def revalidate_change_request_payload(
             raise ValueError(
                 f"Change {ch.id} evidence_quote does not exactly match source_message at [{ch.evidence_start}:{ch.evidence_end}]."
             )
+
+    payload.original_deadline = _validate_manual_deadline_value(
+        payload.original_deadline, "original_deadline"
+    )
+    payload.revised_deadline = _validate_manual_deadline_value(
+        payload.revised_deadline, "revised_deadline"
+    )
+
+    if payload.approval_date and payload.approval_date.strip():
+        date_str = payload.approval_date.strip()
+        try:
+            datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError(
+                "approval_date must be a valid calendar date in YYYY-MM-DD format."
+            ) from exc
+        payload.approval_date = date_str
 
     if payload.original_budget_amount is not None:
         payload.original_budget.formatted_value = _format_currency_for_pdf(
@@ -1356,12 +1485,21 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
     status_display = APPROVAL_STATUS_DISPLAY[payload.approval_status]
 
     banner_data = [
-        [Paragraph(_safe_text(f"Scope Change Request — {payload.project_name}"), style_title)],
+        [
+            Paragraph(
+                _safe_text(
+                    f"Scope Change Request — {payload.project_name}",
+                    max_chars=220,
+                ),
+                style_title,
+            )
+        ],
         [
             Paragraph(
                 _safe_text(
                     f"Revision: {payload.version_label} | Created: {payload.created_at} | "
-                    f"Approval Status: {status_display}"
+                    f"Approval Status: {status_display}",
+                    max_chars=240,
                 ),
                 style_subtitle,
             )
@@ -1392,7 +1530,14 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
     )
     notice_border = PLUM if payload.approval_status == "approved" else TERRACOTTA
     notice_table = Table(
-        [[Paragraph(f"<b>Client Approval Record:</b> {_safe_text(payload.approval_notice)}", style_body)]],
+        [
+            [
+                Paragraph(
+                    f"<b>Client Approval Record:</b> {_safe_text(payload.approval_notice, max_chars=400)}",
+                    style_body,
+                )
+            ]
+        ],
         colWidths=[usable_width],
     )
     notice_table.setStyle(
@@ -1414,10 +1559,11 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
     if not payload.original_scope:
         story.append(Paragraph("Not provided", style_muted))
     else:
-        orig_html = "<br/>".join(
-            f"&bull; {_safe_text(item)}" for item in payload.original_scope
-        )
-        orig_box = Table([[Paragraph(orig_html, style_body)]], colWidths=[usable_width])
+        orig_rows = [
+            [Paragraph(f"&bull; {_safe_text(item, max_chars=800)}", style_body)]
+            for item in payload.original_scope
+        ]
+        orig_box = Table(orig_rows, colWidths=[usable_width])
         orig_box.setStyle(
             TableStyle(
                 [
@@ -1425,8 +1571,10 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
                     ("BOX", (0, 0), (-1, -1), 0.75, BORDER_WARM),
                     ("LEFTPADDING", (0, 0), (-1, -1), 9),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-                    ("TOPPADDING", (0, 0), (-1, -1), 7),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, 0), 7),
+                    ("BOTTOMPADDING", (0, -1), (-1, -1), 7),
+                    ("TOPPADDING", (0, 1), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -2), 2),
                 ]
             )
         )
@@ -1446,17 +1594,20 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         if ch.related_baseline_id:
             baseline_ref = f"{ch.related_baseline_id}: {baseline_ref}"
         detail = (
-            f"<b>{_safe_text(ch.title)}</b> ({_safe_text(ch.category_label)})<br/>"
-            f'<i>Quote: &ldquo;{_safe_text(ch.evidence_quote)}&rdquo; '
+            f"<b>{_safe_text(ch.title, max_chars=300)}</b> ({_safe_text(ch.category_label, max_chars=80)})<br/>"
+            f'<i>Quote: &ldquo;{_safe_text(ch.evidence_quote, max_chars=600)}&rdquo; '
             f"(chars {ch.evidence_start}-{ch.evidence_end})</i><br/>"
-            f"Reason: {_safe_text(ch.reason)}"
+            f"Reason: {_safe_text(ch.reason, max_chars=500)}"
         )
         ch_rows.append(
             [
-                Paragraph(_safe_text(ch.id), style_bold),
-                Paragraph(_safe_text(ch.change_type.replace("_", " ").title()), style_body),
+                Paragraph(_safe_text(ch.id, max_chars=40), style_bold),
+                Paragraph(
+                    _safe_text(ch.change_type.replace("_", " ").title(), max_chars=40),
+                    style_body,
+                ),
                 Paragraph(detail, style_body),
-                Paragraph(_safe_text(baseline_ref), style_body),
+                Paragraph(_safe_text(baseline_ref, max_chars=300), style_body),
             ]
         )
     ch_table = Table(
@@ -1486,27 +1637,44 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
     story.append(ch_table)
 
     story.append(Paragraph("3. Original vs. Revised Deliverables", style_h2))
-    orig_deliv_html = (
-        "<br/>".join(f"&bull; {_safe_text(d)}" for d in payload.original_deliverables)
-        if payload.original_deliverables
-        else "<i>Not provided</i>"
-    )
-    rev_deliv_html = (
-        "<br/>".join(f"&bull; {_safe_text(d)}" for d in payload.revised_deliverables)
-        if payload.revised_deliverables
-        else "<i>Not provided</i>"
-    )
-    deliv_table = Table(
+    deliv_rows = [
         [
-            [
-                Paragraph("Original Deliverables", style_th),
-                Paragraph("Revised Deliverables", style_th),
-            ],
-            [
-                Paragraph(orig_deliv_html, style_body),
-                Paragraph(rev_deliv_html, style_body),
-            ],
-        ],
+            Paragraph("Original Deliverables", style_th),
+            Paragraph("Revised Deliverables", style_th),
+        ]
+    ]
+    max_deliv_rows = max(
+        len(payload.original_deliverables),
+        len(payload.revised_deliverables),
+        1,
+    )
+    for idx in range(max_deliv_rows):
+        orig_cell = (
+            Paragraph(
+                f"&bull; {_safe_text(payload.original_deliverables[idx], max_chars=600)}",
+                style_body,
+            )
+            if idx < len(payload.original_deliverables)
+            else Paragraph(
+                "<i>Not provided</i>" if idx == 0 else "",
+                style_muted,
+            )
+        )
+        rev_cell = (
+            Paragraph(
+                f"&bull; {_safe_text(payload.revised_deliverables[idx], max_chars=600)}",
+                style_body,
+            )
+            if idx < len(payload.revised_deliverables)
+            else Paragraph(
+                "<i>Not provided</i>" if idx == 0 else "",
+                style_muted,
+            )
+        )
+        deliv_rows.append([orig_cell, rev_cell])
+
+    deliv_table = Table(
+        deliv_rows,
         colWidths=[usable_width * 0.5, usable_width * 0.5],
         repeatRows=1,
     )
@@ -1514,13 +1682,15 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), TERRACOTTA),
-                ("BACKGROUND", (0, 1), (-1, 1), CREAM),
-                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("BACKGROUND", (0, 1), (-1, -1), CREAM),
+                ("LINEBEFORE", (1, 0), (1, -1), 0.5, BORDER_WARM),
+                ("BOX", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("LINEBELOW", (0, 0), (-1, 0), 0.5, BORDER_WARM),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ]
         )
     )
@@ -1551,9 +1721,9 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         )
         impact_rows.append(
             [
-                Paragraph(_safe_text(m.label), style_bold),
-                Paragraph(_safe_text(m.formatted_value), val_style),
-                Paragraph(_safe_text(m.source_label), style_body),
+                Paragraph(_safe_text(m.label, max_chars=120), style_bold),
+                Paragraph(_safe_text(m.formatted_value, max_chars=160), val_style),
+                Paragraph(_safe_text(m.source_label, max_chars=160), style_body),
             ]
         )
 
@@ -1563,11 +1733,13 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         [
             Paragraph("Original deadline", style_bold),
             Paragraph(
-                _safe_text(orig_dl),
+                _safe_text(orig_dl, max_chars=120),
                 style_muted if orig_dl == "Not provided" else style_body,
             ),
             Paragraph(
-                "Entered by freelancer" if orig_dl != "Not provided" else "Not provided",
+                "Manual date (entered by freelancer)"
+                if orig_dl != "Not provided"
+                else "Not provided",
                 style_body,
             ),
         ]
@@ -1576,11 +1748,13 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         [
             Paragraph("Revised deadline", style_bold),
             Paragraph(
-                _safe_text(rev_dl),
+                _safe_text(rev_dl, max_chars=120),
                 style_muted if rev_dl == "Not provided" else style_bold,
             ),
             Paragraph(
-                "Entered by freelancer" if rev_dl != "Not provided" else "Not provided",
+                "Manual date (entered by freelancer)"
+                if rev_dl != "Not provided"
+                else "Not provided",
                 style_body,
             ),
         ]
@@ -1610,34 +1784,46 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
     story.append(
         Paragraph("5. Dependencies, Assumptions &amp; Open Clarifications", style_h2)
     )
-    clarify_html = (
-        "<br/>".join(
-            f"&bull; {_safe_text(item)}" for item in payload.items_requiring_clarification
-        )
-        if payload.items_requiring_clarification
-        else "<i>None</i>"
-    )
-    notes_table = Table(
+    notes_rows = [
         [
-            [
-                Paragraph("Additional resources / dependencies", style_bold),
-                Paragraph(
-                    _safe_text(payload.resources_or_dependencies or "Not provided"),
-                    style_body,
-                ),
-            ],
-            [
-                Paragraph("Notes &amp; assumptions", style_bold),
-                Paragraph(
-                    _safe_text(payload.notes_and_assumptions or "Not provided"),
-                    style_body,
-                ),
-            ],
+            Paragraph("Additional resources / dependencies", style_bold),
+            Paragraph(
+                _safe_text(payload.resources_or_dependencies or "Not provided", max_chars=1800),
+                style_body,
+            ),
+        ],
+        [
+            Paragraph("Notes &amp; assumptions", style_bold),
+            Paragraph(
+                _safe_text(payload.notes_and_assumptions or "Not provided", max_chars=1800),
+                style_body,
+            ),
+        ],
+    ]
+    if not payload.items_requiring_clarification:
+        notes_rows.append(
             [
                 Paragraph("Items still requiring clarification", style_bold),
-                Paragraph(clarify_html, style_body),
-            ],
-        ],
+                Paragraph("<i>None</i>", style_muted),
+            ]
+        )
+    else:
+        for idx, item in enumerate(payload.items_requiring_clarification):
+            notes_rows.append(
+                [
+                    Paragraph(
+                        "Items still requiring clarification" if idx == 0 else "",
+                        style_bold,
+                    ),
+                    Paragraph(
+                        f"&bull; {_safe_text(item, max_chars=800)}",
+                        style_body,
+                    ),
+                ]
+            )
+
+    notes_table = Table(
+        notes_rows,
         colWidths=[usable_width * 0.32, usable_width * 0.68],
     )
     notes_table.setStyle(
@@ -1660,19 +1846,19 @@ def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> byte
         [
             [
                 Paragraph("Approval status", style_bold),
-                Paragraph(_safe_text(status_display), style_body),
+                Paragraph(_safe_text(status_display, max_chars=120), style_body),
             ],
             [
                 Paragraph("Client decision date", style_bold),
                 Paragraph(
-                    _safe_text(payload.approval_date or "Not provided"),
+                    _safe_text(payload.approval_date or "Not provided", max_chars=40),
                     style_body if payload.approval_date else style_muted,
                 ),
             ],
             [
                 Paragraph("Approval notes", style_bold),
                 Paragraph(
-                    _safe_text(payload.approval_notes or "Not provided"),
+                    _safe_text(payload.approval_notes or "Not provided", max_chars=1000),
                     style_body if payload.approval_notes else style_muted,
                 ),
             ],

@@ -52,6 +52,49 @@ def test_undecided_and_vague_answers_generate_followups_and_block_confirm() -> N
     assert vague.follow_up_question is not None
 
 
+def test_deadline_rejects_invalid_calendar_dates_while_allowing_leap_year_and_timeframes() -> None:
+    for invalid_date in (
+        "February 30, 2027",
+        "2027-02-29",
+        "April 31, 2027",
+        "02/30/2027",
+        "2027-13-01",
+    ):
+        res = evaluate_clarification_answer(
+            ClarifyEvaluateRequest(
+                question_id="Q2",
+                question="What is your target launch date?",
+                category="deadline",
+                answer=invalid_date,
+            )
+        )
+        assert res.status == "needs_clarification"
+        assert res.can_confirm is False
+        assert "Invalid calendar date" in (res.reason or "")
+
+    leap_ok = evaluate_clarification_answer(
+        ClarifyEvaluateRequest(
+            question_id="Q2",
+            question="What is your target launch date?",
+            category="deadline",
+            answer="February 29, 2028",
+        )
+    )
+    assert leap_ok.status == "decision_confirmed"
+    assert leap_ok.can_confirm is True
+
+    timeframe_ok = evaluate_clarification_answer(
+        ClarifyEvaluateRequest(
+            question_id="Q2",
+            question="What is your target launch date?",
+            category="deadline",
+            answer="within 6 weeks",
+        )
+    )
+    assert timeframe_ok.status == "decision_confirmed"
+    assert timeframe_ok.can_confirm is True
+
+
 def test_incomplete_multipart_answers_are_flagged_with_targeted_followup() -> None:
     content_res = evaluate_clarification_answer(
         ClarifyEvaluateRequest(

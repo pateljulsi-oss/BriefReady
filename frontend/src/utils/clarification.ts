@@ -47,6 +47,33 @@ const DELIVERY_DATE_PATTERN =
 const DATE_SIGNATURE_REGEX =
   /\b(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+\d{1,2}(?:,?\s*\d{4})?|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/gi;
 
+const CLARIFY_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
 const NEGATION_PATTERN =
   /\b(no|not|never|without|don't|do not|does not|doesn't|should not|shouldn't|cannot|can't|won't|will not|exclude|excluding|excluded|free|unpaid)\b/i;
 
@@ -78,6 +105,82 @@ const CAPABILITY_POLARITY_FAMILIES: { label: string; pattern: RegExp }[] = [
 
 const NAMED_PAGE_REGEX =
   /\b(home|about|services?|pricing|contact|menu|faq|blog|portfolio|login|signup|dashboard|profile|settings|checkout|cart|catalog|booking|landing)\b/gi;
+
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+export function findInvalidCalendarDate(text: string): string | null {
+  const yearFirstRegex = /\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/g;
+  for (const m of text.matchAll(yearFirstRegex)) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!isRealCalendarDate(y, mo, d)) {
+      return `"${m[0]}" is not a valid calendar date.`;
+    }
+  }
+
+  const mdyRegex =
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:\s*,\s*|\s+)(\d{4}))?\b/gi;
+  for (const m of text.matchAll(mdyRegex)) {
+    const mo = CLARIFY_MONTH_MAP[m[1].toLowerCase()];
+    const d = Number(m[2]);
+    const y = m[3] ? Number(m[3]) : 2024;
+    if (!mo || !isRealCalendarDate(y, mo, d)) {
+      return `"${m[0]}" is not a valid calendar date.`;
+    }
+  }
+
+  const dmyRegex =
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:(?:\s*,\s*|\s+)(\d{4}))?\b/gi;
+  for (const m of text.matchAll(dmyRegex)) {
+    const d = Number(m[1]);
+    const mo = CLARIFY_MONTH_MAP[m[2].toLowerCase()];
+    const y = m[3] ? Number(m[3]) : 2024;
+    if (!mo || !isRealCalendarDate(y, mo, d)) {
+      return `"${m[0]}" is not a valid calendar date.`;
+    }
+  }
+
+  const withoutYearFirst = text.replace(yearFirstRegex, ' ');
+  const slashNumericRegex = /\b(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?\b/g;
+  for (const m of withoutYearFirst.matchAll(slashNumericRegex)) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const yRaw = m[3];
+    const y = yRaw
+      ? yRaw.length === 2
+        ? 2000 + Number(yRaw)
+        : Number(yRaw)
+      : 2024;
+    const validMdy = isRealCalendarDate(y, a, b);
+    const validDmy = isRealCalendarDate(y, b, a);
+    if (!validMdy && !validDmy) {
+      return `"${m[0]}" is not a valid calendar date.`;
+    }
+  }
+
+  return null;
+}
 
 export function fromServerEvaluation(
   res: ClarifyEvaluateResponsePayload
@@ -424,6 +527,21 @@ export function classifyClarificationAnswer(
       followUpQuestion:
         'Please replace tentative wording with concrete numbers, dates, or specific examples.',
       missingParts: ['concrete specifics'],
+      contradictsWith: [],
+    };
+  }
+
+  const invalidDateReason = findInvalidCalendarDate(trimmed);
+  if (invalidDateReason) {
+    return {
+      status: 'needs_clarification',
+      canConfirm: false,
+      isIncomplete: true,
+      isContradictory: false,
+      reason: `Invalid calendar date: ${invalidDateReason} Enter a real calendar date before confirming.`,
+      followUpQuestion:
+        'Please provide a valid calendar date (for example "July 15, 2026" or "2026-07-15").',
+      missingParts: ['valid calendar date'],
       contradictsWith: [],
     };
   }

@@ -31,6 +31,7 @@ import {
   extractConfirmedBriefHints,
   getAcceptedScopeChanges,
   hasChangeRequestDivergedFromRevision,
+  parseOptionalCalendarDate,
   transitionApprovalStatus,
 } from './scopeImpact';
 import {
@@ -378,12 +379,108 @@ describe('Scope Impact Calculations & Validation', () => {
     expect(result.errors.additionalEffortInput).toContain('non-negative number');
   });
 
+  it('validates manually entered calendar dates, rejects invalid dates, preserves existing deadlines, and never auto-calculates deadlines from effort', () => {
+    expect(parseOptionalCalendarDate('May 10, 2027', 'Original deadline')).toEqual({
+      provided: true,
+      value: 'May 10, 2027',
+      isoDate: '2027-05-10',
+    });
+    expect(parseOptionalCalendarDate('2028-02-29', 'Revised deadline')).toEqual({
+      provided: true,
+      value: '2028-02-29',
+      isoDate: '2028-02-29',
+    });
+    expect(parseOptionalCalendarDate('15 August 2027', 'Revised deadline')).toEqual({
+      provided: true,
+      value: '15 August 2027',
+      isoDate: '2027-08-15',
+    });
+
+    for (const invalid of [
+      '2027-02-29',
+      '2027-02-30',
+      '2027-04-31',
+      '2027-13-01',
+      'February 30, 2027',
+      'April 31, 2027',
+      '02/30/2027',
+      '05/10/2027',
+      'ASAP',
+    ]) {
+      const parsed = parseOptionalCalendarDate(invalid, 'Revised deadline');
+      expect(parsed.error).toBeTruthy();
+    }
+
+    const invalidRes = calculateImpactTotals({
+      ...createEmptyImpactAssessment('Web Portal'),
+      originalDeadlineInput: 'February 30, 2027',
+      revisedDeadlineInput: '2027-02-29',
+    });
+    expect(invalidRes.isValid).toBe(false);
+    expect(invalidRes.errors.originalDeadlineInput).toContain('not a valid calendar date');
+    expect(invalidRes.errors.revisedDeadlineInput).toContain('not a valid calendar date');
+    expect(invalidRes.originalDeadline.value).toBe('Invalid date');
+    expect(invalidRes.originalDeadline.source).toBe('not_provided');
+
+    const withEffortOnly = calculateImpactTotals({
+      ...createEmptyImpactAssessment('Web Portal'),
+      effortUnit: 'working_days',
+      originalEffortInput: '20',
+      additionalEffortInput: '5',
+      originalDeadlineInput: 'May 10, 2027',
+      revisedDeadlineInput: '',
+    });
+    expect(withEffortOnly.isValid).toBe(true);
+    expect(withEffortOnly.revisedEffort.source).toBe('system_calculated');
+    expect(withEffortOnly.originalDeadline.value).toBe('May 10, 2027');
+    expect(withEffortOnly.originalDeadline.source).toBe('user_entered');
+    expect(withEffortOnly.originalDeadline.sourceLabel).toBe(
+      'Manual date (entered by freelancer)'
+    );
+    expect(withEffortOnly.revisedDeadline.value).toBe('Not provided');
+    expect(withEffortOnly.revisedDeadline.source).toBe('not_provided');
+
+    const withManualRevised = calculateImpactTotals({
+      ...createEmptyImpactAssessment('Web Portal'),
+      effortUnit: 'working_days',
+      originalEffortInput: '20',
+      additionalEffortInput: '5',
+      originalDeadlineInput: 'May 10, 2027',
+      revisedDeadlineInput: 'June 1, 2027',
+    });
+    expect(withManualRevised.isValid).toBe(true);
+    expect(withManualRevised.revisedDeadline.value).toBe('June 1, 2027');
+    expect(withManualRevised.revisedDeadline.source).toBe('user_entered');
+    expect(withManualRevised.revisedDeadline.sourceLabel).toBe(
+      'Manual date (entered by freelancer)'
+    );
+  });
+
   it('extracts confirmed brief hints without auto-populating user assessment fields', () => {
     const fx = makeScopeImpactFixture();
     const hints = extractConfirmedBriefHints(fx.briefFields);
     expect(hints.confirmedConstraintHint).toBe('Budget max ₹25,000');
     expect(hints.suggestedCurrency).toBe('INR');
     expect(hints.confirmedDeadlineHint).toBeNull();
+    expect(hints.confirmedDeadlineReference).toBeNull();
+
+    const withBriefDate = fx.briefFields.map((f) =>
+      f.key === 'deadline_constraints'
+        ? { ...f, value: 'Launch May 10, 2027', is_confirmed: true }
+        : f
+    );
+    const dateHints = extractConfirmedBriefHints(withBriefDate);
+    expect(dateHints.confirmedDeadlineHint).toBe('May 10, 2027');
+    expect(dateHints.confirmedDeadlineReference).toBe('Launch May 10, 2027');
+
+    const withRelativeTimeline = fx.briefFields.map((f) =>
+      f.key === 'deadline_constraints'
+        ? { ...f, value: 'within 6 weeks', is_confirmed: true }
+        : f
+    );
+    const relHints = extractConfirmedBriefHints(withRelativeTimeline);
+    expect(relHints.confirmedDeadlineHint).toBeNull();
+    expect(relHints.confirmedDeadlineReference).toBe('within 6 weeks');
 
     const empty = createEmptyImpactAssessment();
     expect(empty.originalBudgetInput).toBe('');
@@ -495,7 +592,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     const fx = makeScopeImpactFixture();
     const state = createInitialApprovalState();
 
-    // Cannot submit for approval before saving CR-v1
     const noRevision = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'awaiting_client_approval',
@@ -521,7 +617,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
       assessment,
     });
 
-    // Cannot submit if estimates changed after CR-v1 was saved
     const staleRevision = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'awaiting_client_approval',
@@ -567,7 +662,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
       assessment: assessment1,
     });
 
-    // Submit CR-v1 and manually approve it
     const sub1 = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'awaiting_client_approval',
@@ -592,7 +686,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     history = appendApprovalHistory(history, app1.historyEntry!);
     expect(history[1].changeRequestVersionLabel).toBe('CR-v1');
 
-    // Now client sends a second follow-up message and freelancer accepts SC1 (FAQ page)
     const msg2 = 'Please also add a FAQ page.';
     const faqQuote = 'add a FAQ page';
     const faqChange = {
@@ -622,7 +715,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
       acceptedChanges: records2,
     };
 
-    // Diverged from CR-v1
     expect(
       hasChangeRequestDivergedFromRevision({
         latestRevision: rev1.created,
@@ -631,11 +723,11 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
       })
     ).toBe(true);
 
-    // Accepting a new change triggers approved -> revision_requested
     const reapprovalReq = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'revision_requested',
       acceptedChangesCount: records2.length,
+      approvalDate: '2026-12-14',
       approvalNotes: 'Scope updated with FAQ page — requires re-approval.',
       activeRevision: rev1.created,
       existingHistory: history,
@@ -644,10 +736,10 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     state = reapprovalReq.nextApprovalState!;
     history = appendApprovalHistory(history, reapprovalReq.historyEntry!);
 
+    // Stale decision date is cleared on revision_requested while preserved on APR-2
     expect(state.status).toBe('revision_requested');
     expect(state.approvalDate).toBe('');
-
-    // Prior CR-v1 and its approval event remain intact in immutable history
+    expect(history[2].approvalDate).toBeNull();
     expect(rev1.revisions).toHaveLength(1);
     expect(history).toHaveLength(3);
     expect(history[1].toStatus).toBe('approved');
@@ -656,7 +748,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     expect(history[2].fromStatus).toBe('approved');
     expect(history[2].toStatus).toBe('revision_requested');
 
-    // Working document is NOT client-approved
     const workingDoc = buildChangeRequestDocument({
       analysis: fx.analysis,
       questions: fx.questions,
@@ -669,7 +760,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     expect(workingDoc.isClientApproved).toBe(false);
     expect(workingDoc.approvalStatus).toBe('revision_requested');
 
-    // Save CR-v2 -> re-submit -> re-approve linked to CR-v2
     const rev2 = appendChangeRequestRevision({
       existing: rev1.revisions,
       document: workingDoc,
@@ -690,6 +780,19 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     state = sub2.nextApprovalState!;
     history = appendApprovalHistory(history, sub2.historyEntry!);
 
+    // Stale awaiting_client_approval also becomes revision_requested when unsaved changes exist
+    const staleAwaitingDoc = buildChangeRequestDocument({
+      analysis: fx.analysis,
+      questions: fx.questions,
+      deliverables: fx.deliverables,
+      scopeSession: session2,
+      assessment: assessment1,
+      approvalState: state,
+      hasUnsavedRevisionChanges: true,
+    });
+    expect(staleAwaitingDoc.approvalStatus).toBe('revision_requested');
+    expect(staleAwaitingDoc.approvalDate).toBeNull();
+
     const app2 = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'approved',
@@ -704,7 +807,6 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     history = appendApprovalHistory(history, app2.historyEntry!);
     expect(history[4].changeRequestVersionLabel).toBe('CR-v2');
 
-    // Export payload preserves exact source messages and offsets for BOTH accepted changes
     const exportPayload = buildChangeRequestExportPayload(workingDoc, 'CR-v2');
     expect(exportPayload.accepted_changes).toHaveLength(2);
     for (const ch of exportPayload.accepted_changes) {
@@ -713,6 +815,69 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
         ch.evidence_quote
       );
     }
+  });
+
+  it('clears stale decision date when resetting to draft and keeps CR revisions and approval history strictly append-only', () => {
+    const fx = makeScopeImpactFixture();
+    const assessment = createEmptyImpactAssessment('Consulting Website');
+    const doc = buildChangeRequestDocument({
+      analysis: fx.analysis,
+      questions: fx.questions,
+      deliverables: fx.deliverables,
+      scopeSession: fx.scopeSession,
+      assessment,
+      approvalState: createInitialApprovalState(),
+    });
+    const r1 = appendChangeRequestRevision({ existing: [], document: doc, assessment });
+    Object.freeze(r1.revisions);
+    Object.freeze(r1.revisions[0]);
+
+    const t1 = transitionApprovalStatus({
+      currentState: createInitialApprovalState(),
+      nextStatus: 'awaiting_client_approval',
+      acceptedChangesCount: 1,
+      activeRevision: r1.created,
+      existingHistory: [],
+    });
+    const t2 = transitionApprovalStatus({
+      currentState: t1.nextApprovalState!,
+      nextStatus: 'approved',
+      acceptedChangesCount: 1,
+      approvalDate: '2026-12-14',
+      approvalNotes: 'Approved CR-v1',
+      activeRevision: r1.created,
+      existingHistory: [t1.historyEntry!],
+    });
+    const h2 = appendApprovalHistory([t1.historyEntry!], t2.historyEntry!);
+    Object.freeze(h2);
+
+    // Transitioning approved -> draft clears active approvalDate even if UI passed stale date
+    const t3 = transitionApprovalStatus({
+      currentState: t2.nextApprovalState!,
+      nextStatus: 'draft',
+      acceptedChangesCount: 1,
+      approvalDate: '2026-12-14',
+      approvalNotes: 'Reopened as draft',
+      activeRevision: r1.created,
+      existingHistory: h2,
+    });
+    expect(t3.ok).toBe(true);
+    expect(t3.nextApprovalState?.status).toBe('draft');
+    expect(t3.nextApprovalState?.approvalDate).toBe('');
+    expect(t3.historyEntry?.approvalDate).toBeNull();
+
+    const h3 = appendApprovalHistory(h2, t3.historyEntry!);
+    expect(h3).toHaveLength(3);
+    expect(h3[1].approvalDate).toBe('2026-12-14');
+
+    const r2 = appendChangeRequestRevision({
+      existing: r1.revisions,
+      document: doc,
+      assessment,
+    });
+    expect(r2.revisions).toHaveLength(2);
+    expect(r2.revisions[0].label).toBe('CR-v1');
+    expect(r2.revisions[1].label).toBe('CR-v2');
   });
 
   it('enforces allowed status transitions including rejected and revision_requested flows', () => {
@@ -845,6 +1010,16 @@ describe('Approval Integrity, Revision Linking & Exact-Offset Export Payload', (
     });
     expect(missingDate.ok).toBe(false);
 
+    const invalidLeapDate = transitionApprovalStatus({
+      currentState: state,
+      nextStatus: 'approved',
+      acceptedChangesCount: 1,
+      approvalDate: '2027-02-29',
+      activeRevision: rev1.created,
+      existingHistory: history,
+    });
+    expect(invalidLeapDate.ok).toBe(false);
+
     const t2 = transitionApprovalStatus({
       currentState: state,
       nextStatus: 'approved',
@@ -924,7 +1099,7 @@ describe('ScopeImpactPanel UI, Persistence, Draft Resume & Version Restore Safet
     });
   });
 
-  it('renders Scope Impact tab, Assess Project Impact CTA, empty state, and source-labeled document preview', () => {
+  it('renders Scope Impact tab, Assess Project Impact CTA, empty state, and source-labeled document preview including manual deadline alerts', () => {
     const fx = makeScopeImpactFixture();
     const headerHtml = renderToStaticMarkup(
       createElement(WorkspaceHeader, {
@@ -1054,10 +1229,47 @@ describe('ScopeImpactPanel UI, Persistence, Draft Resume & Version Restore Safet
     expect(popHtml).toContain('INR 30,000');
     expect(popHtml).toContain('35 working days');
     expect(popHtml).toContain('Entered by freelancer');
+    expect(popHtml).toContain('Manual date (entered by freelancer)');
+    expect(popHtml).toContain('BriefReady never auto-calculates deadlines');
     expect(popHtml).toContain('System-calculated (Original + Additional)');
     expect(popHtml).toContain('Export Change Request PDF');
     expect(popHtml).toContain('does not constitute client approval');
     expect(popHtml).toContain('New approval cycle required');
+
+    const badDeadlineAssessment = {
+      ...assessment,
+      revisedDeadlineInput: 'February 30, 2027',
+    };
+    const badDeadlineDoc = buildChangeRequestDocument({
+      analysis: fx.analysis,
+      questions: fx.questions,
+      deliverables: fx.deliverables,
+      scopeSession: fx.scopeSession,
+      assessment: badDeadlineAssessment,
+      approvalState: createInitialApprovalState(),
+      createdAt: '2026-12-14T12:00:00.000Z',
+    });
+    const badDeadlineHtml = renderToStaticMarkup(
+      createElement(ScopeImpactPanel, {
+        acceptedChanges: getAcceptedScopeChanges(fx.scopeSession),
+        changeRequestDoc: badDeadlineDoc,
+        assessment: badDeadlineAssessment,
+        briefHints: extractConfirmedBriefHints(fx.briefFields),
+        approvalState: createInitialApprovalState(),
+        approvalHistory: [],
+        changeRequestVersions: [],
+        isExportingPdf: false,
+        exportError: null,
+        actionNotice: null,
+        approvalError: null,
+        onUpdateAssessment: () => {},
+        onSaveRevision: () => {},
+        onExportPdf: () => {},
+        onTransitionApproval: () => {},
+        onGoToScopeChanges: () => {},
+      })
+    );
+    expect(badDeadlineHtml).toContain('is not a valid calendar date');
   });
 
   it('persists impactAssessment, changeRequestVersions, and append-only approvalHistory across refresh and draft resume without erasing them on version restore', () => {

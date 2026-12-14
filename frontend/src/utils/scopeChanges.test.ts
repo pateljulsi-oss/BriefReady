@@ -11,6 +11,7 @@ import type {
   ClarificationQuestion,
   DeliverableItem,
   DetectedScopeChange,
+  ScopeChangeSessionState,
   ScopeCompareResponsePayload,
 } from '../types/analysis';
 import {
@@ -21,7 +22,15 @@ import {
   MAX_SCOPE_MESSAGE_CHARS,
   validateScopeMessage,
 } from './scopeChanges';
-import { getAcceptedScopeChangeRecords } from './scopeImpact';
+import {
+  buildChangeRequestDocument,
+  buildOriginalBaselineScopeSnapshot,
+  createEmptyImpactAssessment,
+  createInitialApprovalState,
+  getAcceptedScopeChangeRecords,
+  getAcceptedScopeChanges,
+  getUnresolvedClarificationItems,
+} from './scopeImpact';
 import {
   ACTIVE_WORKSPACE_STORAGE_KEY,
   loadActiveWorkspace,
@@ -251,7 +260,7 @@ describe('Scope Change Detection frontend integration & UI', () => {
     });
   });
 
-  it('renders Scope Changes tab in WorkspaceHeader and full ScopeChangesPanel UI states', () => {
+  it('renders Scope Changes tab in WorkspaceHeader and full ScopeChangesPanel UI states including persistent Assess Impact button', () => {
     const fx = makeFixture();
     const headerHtml = renderToStaticMarkup(
       createElement(WorkspaceHeader, {
@@ -413,6 +422,54 @@ describe('Scope Change Detection frontend integration & UI', () => {
     expect(panelHtml).toContain('Keep for clarification');
     expect(panelHtml).toContain('Unchanged / matching existing requirements');
 
+    // Second comparison returned 0 changes, but prior acceptedChanges still enable "Assess Project Impact"
+    const secondRoundHtml = renderToStaticMarkup(
+      createElement(ScopeChangesPanel, {
+        baselineItems: baseline,
+        scopeSession: {
+          newMessage: 'Keep the homepage.',
+          result: {
+            new_message: 'Keep the homepage.',
+            normalized_message: 'Keep the homepage.',
+            baseline_count: baseline.length,
+            changes: [],
+            unchanged_matches: [
+              {
+                quote: 'Keep the homepage',
+                related_baseline_id: 'C1',
+                related_baseline_title: 'Homepage',
+                note: 'Matches existing confirmed requirement.',
+              },
+            ],
+            summary: 'No scope changes detected.',
+            warnings: [],
+          },
+          reviewDecisions: {},
+          supersededBaselineIds: [],
+          acceptedChanges: appendAcceptedScopeChangeRecord(
+            [],
+            compareResult.changes[0],
+            compareResult.new_message
+          ),
+          lastComparedAt: new Date().toISOString(),
+        },
+        isComparing: false,
+        errorMessage: null,
+        actionNotice: null,
+        onChangeNewMessage: () => {},
+        onCompare: () => {},
+        onClearResults: () => {},
+        onAcceptChange: () => {},
+        onRejectChange: () => {},
+        onKeepForClarification: () => {},
+        onGoToBrief: () => {},
+        onGoToQuestions: () => {},
+        onGoToImpact: () => {},
+      })
+    );
+    expect(secondRoundHtml).toContain('Assess Project Impact');
+    expect(secondRoundHtml).not.toContain('Accept at least one scope change to assess impact" disabled');
+
     const loadingHtml = renderToStaticMarkup(
       createElement(ScopeChangesPanel, {
         baselineItems: baseline,
@@ -514,8 +571,8 @@ describe('Scope Change Detection frontend integration & UI', () => {
     expect(ids).not.toContain('C3');
   });
 
-  it('preserves accepted changes and their original source messages across consecutive comparisons', () => {
-    const msg1 = 'Please add an admin dashboard.';
+  it('preserves accepted changes and excludes rejected, pending, and unresolved changes from impact calculations', () => {
+    const msg1 = 'Please add an admin dashboard, drop homepage, and maybe add dark mode.';
     const ch1: DetectedScopeChange = {
       id: 'SC1',
       change_type: 'added',
@@ -530,31 +587,41 @@ describe('Scope Change Detection frontend integration & UI', () => {
       needs_human_review: true,
       can_accept_as_confirmed: true,
     };
-
-    const afterFirstAccept = appendAcceptedScopeChangeRecord([], ch1, msg1);
-    // Duplicate accept of same change is ignored
-    const afterDup = appendAcceptedScopeChangeRecord(afterFirstAccept, ch1, msg1);
-    expect(afterDup).toHaveLength(1);
-
-    // Tentative needs_review item cannot enter accepted records
-    const tentative: DetectedScopeChange = {
+    const chRejected: DetectedScopeChange = {
       id: 'SC2',
+      change_type: 'potential_removal',
+      title: 'Remove: Homepage',
+      description: 'Drop homepage.',
+      category: 'pages',
+      category_label: 'Pages',
+      evidence: { quote: 'drop homepage', start: 31, end: 44, verified: true },
+      related_baseline_id: 'C1',
+      related_baseline_title: 'Homepage',
+      reason: 'Removal.',
+      needs_human_review: true,
+      can_accept_as_confirmed: true,
+    };
+    const tentative: DetectedScopeChange = {
+      id: 'SC3',
       change_type: 'needs_review',
       title: 'Dark mode',
       description: 'Maybe dark mode.',
       category: 'design_direction',
       category_label: 'Design direction',
-      evidence: { quote: 'maybe dark mode', start: 0, end: 15, verified: true },
+      evidence: { quote: 'maybe add dark mode', start: 50, end: 69, verified: true },
       related_baseline_id: null,
       related_baseline_title: null,
       reason: 'Tentative.',
       needs_human_review: true,
       can_accept_as_confirmed: false,
     };
-    expect(appendAcceptedScopeChangeRecord(afterDup, tentative, 'maybe dark mode')).toHaveLength(1);
 
-    // Second comparison replaces active result & resets reviewDecisions for new SC1,
-    // while keeping acceptedChanges from comparison 1 intact
+    const afterFirstAccept = appendAcceptedScopeChangeRecord([], ch1, msg1);
+    const afterDup = appendAcceptedScopeChangeRecord(afterFirstAccept, ch1, msg1);
+    expect(afterDup).toHaveLength(1);
+    expect(appendAcceptedScopeChangeRecord(afterDup, tentative, msg1)).toHaveLength(1);
+
+    const fx = makeFixture();
     const msg2 = 'Also add a FAQ page.';
     const ch2: DetectedScopeChange = {
       id: 'SC1',
@@ -572,18 +639,22 @@ describe('Scope Change Detection frontend integration & UI', () => {
     };
 
     const afterSecondAccept = appendAcceptedScopeChangeRecord(afterDup, ch2, msg2);
-    const session = {
-      newMessage: msg2,
+    const session: ScopeChangeSessionState = {
+      newMessage: msg1,
       result: {
-        new_message: msg2,
-        normalized_message: msg2,
+        new_message: msg1,
+        normalized_message: msg1,
         baseline_count: 4,
-        changes: [ch2],
+        changes: [ch1, chRejected, tentative],
         unchanged_matches: [],
-        summary: '1 added.',
+        summary: '3 items.',
         warnings: [],
       },
-      reviewDecisions: { SC1: 'accepted' as const },
+      reviewDecisions: {
+        SC1: 'accepted',
+        SC2: 'rejected',
+        SC3: 'kept_for_clarification',
+      },
       supersededBaselineIds: [],
       acceptedChanges: afterSecondAccept,
       lastComparedAt: new Date().toISOString(),
@@ -595,6 +666,102 @@ describe('Scope Change Detection frontend integration & UI', () => {
     expect(records[0].sourceMessage).toBe(msg1);
     expect(records[1].change.title).toBe('FAQ page');
     expect(records[1].sourceMessage).toBe(msg2);
+
+    const acceptedOnly = getAcceptedScopeChanges(session);
+    expect(acceptedOnly.map((c) => c.title)).toEqual(['Admin dashboard', 'FAQ page']);
+
+    // Impact Change Request uses accepted changes only; kept_for_clarification stays in unresolved items
+    const crDoc = buildChangeRequestDocument({
+      analysis: fx.analysis,
+      questions: fx.questions,
+      deliverables: fx.deliverables,
+      scopeSession: session,
+      assessment: createEmptyImpactAssessment('Consulting Site'),
+      approvalState: createInitialApprovalState(),
+    });
+    expect(crDoc.newlyAcceptedChanges.map((c) => c.title)).toEqual([
+      'Admin dashboard',
+      'FAQ page',
+    ]);
+    const unresolved = getUnresolvedClarificationItems({
+      questions: fx.questions,
+      scopeSession: session,
+    });
+    expect(unresolved.some((u) => u.includes('Dark mode'))).toBe(true);
+  });
+
+  it('resolves cross-category conflicts cleanly, removes superseded items from brief, and preserves historical baseline identity', () => {
+    const fx = makeFixture();
+
+    const conflictStripe: DetectedScopeChange = {
+      id: 'SC3',
+      change_type: 'conflict',
+      title: 'Include Stripe checkout',
+      description: 'Client now wants Stripe checkout.',
+      category: 'features',
+      category_label: 'Features',
+      evidence: { quote: 'include Stripe checkout', start: 0, end: 23, verified: true },
+      related_baseline_id: 'C2',
+      related_baseline_title: 'No online payments',
+      reason: 'Contradicts C2.',
+      needs_human_review: true,
+      can_accept_as_confirmed: true,
+    };
+
+    const updated = applyAcceptedScopeChange({
+      change: conflictStripe,
+      briefFields: fx.briefFields,
+      deliverables: fx.deliverables,
+    });
+
+    // Features updated and deliverable added
+    expect(
+      updated.briefFields.find((f) => f.key === 'confirmed_features')?.value
+    ).toBe('Include Stripe checkout');
+    expect(
+      updated.deliverables.some((d) => d.text === 'Include Stripe checkout')
+    ).toBe(true);
+
+    // Cross-category superseded item ("No online payments" in `constraints`) is cleared from brief!
+    const constraintsField = updated.briefFields.find(
+      (f) => f.key === 'constraints'
+    )!;
+    expect(constraintsField.value).toBe('To be confirmed');
+    expect(constraintsField.is_confirmed).toBe(false);
+    expect(constraintsField.source_finding_ids).not.toContain('C2');
+
+    // `confirmed_requirements` replaces C2 with SC3
+    const confReq = updated.briefFields.find(
+      (f) => f.key === 'confirmed_requirements'
+    )!;
+    expect(confReq.value).toContain('Include Stripe checkout (SC3)');
+    expect(confReq.value).not.toContain('No online payments');
+    expect(confReq.source_finding_ids).not.toContain('C2');
+
+    // Original historical identity of C2 is STILL preserved in analysis.confirmed and Original Baseline Scope
+    expect(fx.analysis.confirmed.find((f) => f.id === 'C2')?.title).toBe(
+      'No online payments'
+    );
+    const origBaseline = buildOriginalBaselineScopeSnapshot({
+      analysis: fx.analysis,
+      questions: fx.questions,
+    });
+    expect(origBaseline.some((b) => b.id === 'C2' && b.title === 'No online payments')).toBe(
+      true
+    );
+
+    // Active scope baseline excludes superseded C2 and includes new accepted feature
+    const activeBaseline = buildScopeBaseline({
+      analysis: fx.analysis,
+      questions: fx.questions,
+      briefFields: updated.briefFields,
+      deliverables: updated.deliverables,
+      supersededBaselineIds: ['C2'],
+    });
+    expect(activeBaseline.some((b) => b.id === 'C2')).toBe(false);
+    expect(
+      activeBaseline.some((b) => b.title === 'Include Stripe checkout')
+    ).toBe(true);
   });
 
   it('accepts added, changed, conflict, and removal changes selectively without duplicating or dropping unrelated items', () => {
@@ -781,7 +948,11 @@ describe('Scope Change Detection frontend integration & UI', () => {
       deliverables: accepted.deliverables,
       scopeSession: {
         ...scopeAfterAccept,
-        reviewDecisions: { SC1: 'accepted', SC2: 'rejected', SC3: 'kept_for_clarification' },
+        reviewDecisions: {
+          SC1: 'accepted',
+          SC2: 'rejected',
+          SC3: 'kept_for_clarification',
+        },
       },
     });
     expect(v2NoOp.created).toBe(false);

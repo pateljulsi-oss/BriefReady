@@ -36,6 +36,7 @@ interface ScopeImpactPanelProps {
     projectOverviewHint: string | null;
     confirmedConstraintHint: string | null;
     confirmedDeadlineHint: string | null;
+    confirmedDeadlineReference?: string | null;
     suggestedCurrency: string | null;
   };
   approvalState: ApprovalState;
@@ -308,18 +309,26 @@ export default function ScopeImpactPanel({
             />
           </div>
 
-          <div className="p-3.5 rounded-lg bg-parchment/45 border border-umber/20 space-y-1">
+          <div className="p-3.5 rounded-lg bg-parchment/45 border border-umber/20 space-y-1.5">
             <p className="text-[11px] font-medium text-umber">Deadline impact</p>
-            <p className="text-xs font-semibold text-charcoal break-words">
-              Orig: {impact.originalDeadline.value}
-            </p>
-            <p className="text-xs font-semibold text-plum break-words">
-              Rev: {impact.revisedDeadline.value}
-            </p>
-            <SourceBadge
-              source={impact.revisedDeadline.source}
-              label={impact.revisedDeadline.sourceLabel}
-            />
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-charcoal break-words">
+                Orig: {impact.originalDeadline.value}
+              </p>
+              <SourceBadge
+                source={impact.originalDeadline.source}
+                label={impact.originalDeadline.sourceLabel}
+              />
+            </div>
+            <div className="space-y-0.5 pt-1 border-t border-umber/10">
+              <p className="text-xs font-semibold text-plum break-words">
+                Rev: {impact.revisedDeadline.value}
+              </p>
+              <SourceBadge
+                source={impact.revisedDeadline.source}
+                label={impact.revisedDeadline.sourceLabel}
+              />
+            </div>
           </div>
         </div>
       </section>
@@ -537,51 +546,76 @@ export default function ScopeImpactPanel({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <label htmlFor="impact-original-deadline" className="font-medium text-charcoal">
-                      Original deadline
-                    </label>
-                    {briefHints.confirmedDeadlineHint &&
-                      !assessment.originalDeadlineInput.trim() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateField(
-                              'originalDeadlineInput',
-                              briefHints.confirmedDeadlineHint || ''
-                            )
-                          }
-                          className="text-[11px] text-plum font-medium underline underline-offset-2 hover:text-terracotta"
-                        >
-                          Use brief date
-                        </button>
-                      )}
-                  </div>
-                  <input
-                    id="impact-original-deadline"
-                    type="text"
-                    value={assessment.originalDeadlineInput}
-                    onChange={(e) => updateField('originalDeadlineInput', e.target.value)}
-                    placeholder="e.g., May 10, 2027"
-                    className="w-full px-3 py-2 min-h-[38px] rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
-                  />
-                </div>
+              {briefHints.confirmedDeadlineReference && (
+                <p className="p-2.5 rounded bg-parchment/60 border border-umber/20 text-[11px] text-charcoal/80">
+                  <strong className="text-plum">Confirmed timeline in brief (reference):</strong>{' '}
+                  {briefHints.confirmedDeadlineReference}
+                </p>
+              )}
 
-                <div>
-                  <label htmlFor="impact-revised-deadline" className="block font-medium text-charcoal mb-1">
-                    Revised deadline
-                  </label>
-                  <input
-                    id="impact-revised-deadline"
-                    type="text"
-                    value={assessment.revisedDeadlineInput}
-                    onChange={(e) => updateField('revisedDeadlineInput', e.target.value)}
-                    placeholder="e.g., August 15, 2027"
-                    className="w-full px-3 py-2 min-h-[38px] rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
-                  />
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label htmlFor="impact-original-deadline" className="font-medium text-charcoal">
+                        Original deadline (manual date)
+                      </label>
+                      {briefHints.confirmedDeadlineHint &&
+                        !assessment.originalDeadlineInput.trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateField(
+                                'originalDeadlineInput',
+                                briefHints.confirmedDeadlineHint || ''
+                              )
+                            }
+                            className="text-[11px] text-plum font-medium underline underline-offset-2 hover:text-terracotta"
+                          >
+                            Use brief date
+                          </button>
+                        )}
+                    </div>
+                    <input
+                      id="impact-original-deadline"
+                      type="text"
+                      aria-invalid={Boolean(impact.errors.originalDeadlineInput)}
+                      value={assessment.originalDeadlineInput}
+                      onChange={(e) => updateField('originalDeadlineInput', e.target.value)}
+                      placeholder="e.g., May 10, 2027"
+                      className="w-full px-3 py-2 min-h-[38px] rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
+                    />
+                    {impact.errors.originalDeadlineInput && (
+                      <p role="alert" className="mt-1 text-[11px] text-terracotta font-medium">
+                        {impact.errors.originalDeadlineInput}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="impact-revised-deadline" className="block font-medium text-charcoal mb-1">
+                      Revised deadline (manual date)
+                    </label>
+                    <input
+                      id="impact-revised-deadline"
+                      type="text"
+                      aria-invalid={Boolean(impact.errors.revisedDeadlineInput)}
+                      value={assessment.revisedDeadlineInput}
+                      onChange={(e) => updateField('revisedDeadlineInput', e.target.value)}
+                      placeholder="e.g., August 15, 2027"
+                      className="w-full px-3 py-2 min-h-[38px] rounded border border-umber/30 bg-parchment/30 focus:bg-cream focus:outline-none focus:border-plum"
+                    />
+                    {impact.errors.revisedDeadlineInput && (
+                      <p role="alert" className="mt-1 text-[11px] text-terracotta font-medium">
+                        {impact.errors.revisedDeadlineInput}
+                      </p>
+                    )}
+                  </div>
                 </div>
+                <p className="text-[11px] text-charcoal/70">
+                  Manual calendar dates only (e.g., May 10, 2027 or 2027-05-10). BriefReady
+                  never auto-calculates deadlines from effort estimates.
+                </p>
               </div>
 
               <div>

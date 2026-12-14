@@ -3,6 +3,7 @@ import { AlertTriangle, X } from 'lucide-react';
 import PublicNavbar from './components/PublicNavbar';
 import ScopeChangesPanel from './components/ScopeChangesPanel';
 import ScopeImpactPanel from './components/ScopeImpactPanel';
+import TraceabilityPanel from './components/TraceabilityPanel';
 import WorkspaceHeader, {
   type AutosaveStatus,
   type WorkspaceTab,
@@ -31,9 +32,11 @@ import type {
   DeliverableItem,
   DetectedScopeChange,
   Finding,
+  RequirementTraceabilityOverride,
   SavedDraft,
   ScopeChangeSessionState,
   ScopeImpactAssessment,
+  TraceabilityWorkspaceState,
 } from './types/analysis';
 import {
   applyQuestionAnswer,
@@ -67,6 +70,11 @@ import {
   transitionApprovalStatus,
 } from './utils/scopeImpact';
 import {
+  buildTraceabilityAnalysis,
+  createEmptyTraceabilityState,
+  updateRequirementOverride,
+} from './utils/traceability';
+import {
   clearActiveWorkspace,
   createProjectId,
   discardNamedDraft,
@@ -81,18 +89,24 @@ export default function App() {
   const initialActiveRef = useRef(loadActiveWorkspace());
   const initialDraftRef = useRef(loadNamedDraft());
   const initialActive = initialActiveRef.current.data;
+  const initialRecoveredText =
+    initialActiveRef.current.recoveredRequestText ??
+    initialDraftRef.current.recoveredRequestText ??
+    '';
 
   const [projectId, setProjectId] = useState<string>(
     () => initialActive?.projectId ?? createProjectId()
   );
   const [view, setView] = useState<'home' | 'workspace'>(
-    () => initialActive?.view ?? 'home'
+    () =>
+      initialActive?.view ??
+      (initialRecoveredText ? 'workspace' : 'home')
   );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(
     () => initialActive?.activeTab ?? 'findings'
   );
   const [requestText, setRequestText] = useState<string>(
-    () => initialActive?.requestText ?? ''
+    () => initialActive?.requestText ?? initialRecoveredText
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [progressStage, setProgressStage] = useState<string | null>(null);
@@ -152,6 +166,11 @@ export default function App() {
   const [impactExportError, setImpactExportError] = useState<string | null>(null);
   const [impactActionNotice, setImpactActionNotice] = useState<string | null>(null);
   const [impactApprovalError, setImpactApprovalError] = useState<string | null>(null);
+
+  const [traceabilityState, setTraceabilityState] =
+    useState<TraceabilityWorkspaceState>(
+      () => initialActive?.traceabilityState ?? createEmptyTraceabilityState()
+    );
 
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(
     () => initialActive?.hasUnsavedChanges ?? false
@@ -226,6 +245,7 @@ export default function App() {
         approvalState,
         changeRequestVersions,
         approvalHistory,
+        traceabilityState,
       };
       const res = saveActiveWorkspace(snapshot);
       if (res.ok) {
@@ -257,6 +277,7 @@ export default function App() {
     approvalState,
     changeRequestVersions,
     approvalHistory,
+    traceabilityState,
   ]);
 
   const liveCompleteness = useMemo(() => {
@@ -352,6 +373,33 @@ export default function App() {
     initialActive?.savedAt,
   ]);
 
+  const traceabilityResult = useMemo(() => {
+    if (!analysis) return null;
+    return buildTraceabilityAnalysis({
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions,
+      briefFields,
+      deliverables,
+      scopeSession,
+      versions,
+      changeRequestVersions,
+      traceabilityState,
+    });
+  }, [
+    analysis,
+    unclearFindings,
+    missingFindings,
+    questions,
+    briefFields,
+    deliverables,
+    scopeSession,
+    versions,
+    changeRequestVersions,
+    traceabilityState,
+  ]);
+
   const commitVersionSnapshot = (
     targetProjectId: string,
     baseVersions: BriefVersionSnapshot[],
@@ -364,7 +412,8 @@ export default function App() {
     snapDeliverables: DeliverableItem[],
     reqText: string,
     snapScopeSession: ScopeChangeSessionState | null = scopeSession,
-    snapImpactAssessment: ScopeImpactAssessment | null = impactAssessment
+    snapImpactAssessment: ScopeImpactAssessment | null = impactAssessment,
+    snapTraceabilityState: TraceabilityWorkspaceState | null = traceabilityState
   ): BriefVersionSnapshot[] => {
     const comp = computeLiveCompleteness(
       snapAnalysis,
@@ -386,6 +435,7 @@ export default function App() {
       deliverables: snapDeliverables,
       scopeSession: snapScopeSession,
       impactAssessment: snapImpactAssessment,
+      traceabilityState: snapTraceabilityState,
     });
     if (created) {
       setVersions(nextVersions);
@@ -398,6 +448,7 @@ export default function App() {
     const newProjectId = createProjectId();
     const freshScope = createEmptyScopeSession();
     const freshImpact = createEmptyImpactAssessment();
+    const freshTraceability = createEmptyTraceabilityState();
     setProjectId(newProjectId);
     setAnalysis(result);
     setUnclearFindings(result.unclear);
@@ -417,6 +468,7 @@ export default function App() {
     setImpactExportError(null);
     setImpactActionNotice(null);
     setImpactApprovalError(null);
+    setTraceabilityState(freshTraceability);
     setHasUnsavedChanges(false);
     setActiveTab('findings');
     setView('workspace');
@@ -433,7 +485,8 @@ export default function App() {
       result.deliverables,
       result.original_request,
       freshScope,
-      freshImpact
+      freshImpact,
+      freshTraceability
     );
   };
 
@@ -591,7 +644,8 @@ export default function App() {
         synced.deliverables,
         analysis.original_request,
         scopeSession,
-        impactAssessment
+        impactAssessment,
+        traceabilityState
       );
     }
   };
@@ -633,7 +687,8 @@ export default function App() {
       synced.deliverables,
       analysis.original_request,
       scopeSession,
-      impactAssessment
+      impactAssessment,
+      traceabilityState
     );
   };
 
@@ -711,7 +766,6 @@ export default function App() {
         ...prev,
         result: response,
         reviewDecisions: initialDecisions,
-        // Preserve previously accepted changes & superseded baseline IDs across consecutive comparisons
         acceptedChanges: prev.acceptedChanges ?? [],
         supersededBaselineIds: prev.supersededBaselineIds,
         lastComparedAt: new Date().toISOString(),
@@ -765,12 +819,7 @@ export default function App() {
       acceptedChanges: nextAcceptedRecords,
     };
 
-    // Approval integrity: if the prior Change Request was Approved or Awaiting Client Approval,
-    // accepting a new scope change automatically requires a new revision & approval cycle.
-    let nextApprovalState = approvalState;
-    let nextApprovalHistory = approvalHistory;
     let approvalResetNotice = '';
-
     if (
       approvalState.status === 'approved' ||
       approvalState.status === 'awaiting_client_approval'
@@ -786,13 +835,10 @@ export default function App() {
       });
 
       if (transition.ok && transition.nextApprovalState && transition.historyEntry) {
-        nextApprovalState = transition.nextApprovalState;
-        nextApprovalHistory = appendApprovalHistory(
-          approvalHistory,
-          transition.historyEntry
+        setApprovalState(transition.nextApprovalState);
+        setApprovalHistory(
+          appendApprovalHistory(approvalHistory, transition.historyEntry)
         );
-        setApprovalState(nextApprovalState);
-        setApprovalHistory(nextApprovalHistory);
         approvalResetNotice =
           ' Prior approval preserved in history; current status moved to Revision Requested for re-approval.';
       }
@@ -818,7 +864,8 @@ export default function App() {
       updated.deliverables,
       analysis.original_request,
       nextScopeSession,
-      impactAssessment
+      impactAssessment,
+      traceabilityState
     );
   };
 
@@ -866,10 +913,7 @@ export default function App() {
       return;
     }
 
-    // Approval integrity: if saving a new revision while status is Approved or Awaiting Client Approval
-    // (and content diverged), transition to Revision Requested so the new revision is never marked Approved.
     let effectiveApprovalState = approvalState;
-    let effectiveHistory = approvalHistory;
     if (
       (approvalState.status === 'approved' ||
         approvalState.status === 'awaiting_client_approval') &&
@@ -880,18 +924,17 @@ export default function App() {
         nextStatus: 'revision_requested',
         acceptedChangesCount: acceptedScopeChanges.length,
         approvalDate: '',
-        approvalNotes: `Saved new Change Request revision with updated scope or estimates — re-approval required.`,
+        approvalNotes:
+          'Saved new Change Request revision with updated scope or estimates — re-approval required.',
         activeRevision: latestChangeRequestRevision,
         existingHistory: approvalHistory,
       });
       if (transition.ok && transition.nextApprovalState && transition.historyEntry) {
         effectiveApprovalState = transition.nextApprovalState;
-        effectiveHistory = appendApprovalHistory(
-          approvalHistory,
-          transition.historyEntry
-        );
         setApprovalState(effectiveApprovalState);
-        setApprovalHistory(effectiveHistory);
+        setApprovalHistory(
+          appendApprovalHistory(approvalHistory, transition.historyEntry)
+        );
       }
     }
 
@@ -932,7 +975,8 @@ export default function App() {
       deliverables,
       analysis.original_request,
       scopeSession,
-      impactAssessment
+      impactAssessment,
+      traceabilityState
     );
   };
 
@@ -1030,6 +1074,63 @@ export default function App() {
     );
   };
 
+  const handleUpdateTraceabilityOverride = (
+    requirementId: string,
+    patch: Partial<RequirementTraceabilityOverride>,
+    commitVersion = true
+  ) => {
+    if (!analysis) return;
+    const nextTrace = updateRequirementOverride(
+      traceabilityState,
+      requirementId,
+      patch
+    );
+    setTraceabilityState(nextTrace);
+    setHasUnsavedChanges(true);
+
+    if (commitVersion) {
+      commitVersionSnapshot(
+        projectId,
+        versions,
+        `Updated traceability for ${requirementId}`,
+        analysis,
+        unclearFindings,
+        missingFindings,
+        questions,
+        briefFields,
+        deliverables,
+        analysis.original_request,
+        scopeSession,
+        impactAssessment,
+        nextTrace
+      );
+    }
+  };
+
+  const handleResetTraceabilityOverride = (requirementId: string) => {
+    if (!analysis) return;
+    const { [requirementId]: _removed, ...remaining } = traceabilityState.overrides;
+    const nextTrace: TraceabilityWorkspaceState = { overrides: remaining };
+    setTraceabilityState(nextTrace);
+    setHasUnsavedChanges(true);
+
+    commitVersionSnapshot(
+      projectId,
+      versions,
+      `Reset auto-mapping for ${requirementId}`,
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions,
+      briefFields,
+      deliverables,
+      analysis.original_request,
+      scopeSession,
+      impactAssessment,
+      nextTrace
+    );
+  };
+
   const handleManualSaveVersion = (): BriefVersionSnapshot[] => {
     if (!analysis) return versions;
     return commitVersionSnapshot(
@@ -1044,7 +1145,8 @@ export default function App() {
       deliverables,
       analysis.original_request,
       scopeSession,
-      impactAssessment
+      impactAssessment,
+      traceabilityState
     );
   };
 
@@ -1069,6 +1171,8 @@ export default function App() {
     const nextScopeSession = snapshot.scopeSession ?? createEmptyScopeSession();
     const nextImpactAssessment =
       snapshot.impactAssessment ?? createEmptyImpactAssessment();
+    const nextTraceabilityState =
+      snapshot.traceabilityState ?? createEmptyTraceabilityState();
 
     setProjectId(snapshot.projectId || projectId);
     setRequestText(snapshot.requestText);
@@ -1084,8 +1188,47 @@ export default function App() {
     setScopeErrorMessage(null);
     setScopeActionNotice(null);
     setImpactAssessment(nextImpactAssessment);
-    // Append-only `changeRequestVersions`, `approvalHistory`, and current `approvalState`
-    // are deliberately preserved when restoring an earlier brief snapshot.
+    setTraceabilityState(nextTraceabilityState);
+
+    // Append-only `changeRequestVersions` and `approvalHistory` are deliberately
+    // preserved when restoring an earlier brief snapshot. If active state was
+    // Approved or Awaiting Client Approval and the restored snapshot diverges
+    // from the latest saved CR revision, log a Revision Requested transition.
+    if (
+      latestChangeRequestRevision &&
+      (approvalState.status === 'approved' ||
+        approvalState.status === 'awaiting_client_approval')
+    ) {
+      const restoredAcceptedRecords =
+        getAcceptedScopeChangeRecords(nextScopeSession);
+      const diverged = hasChangeRequestDivergedFromRevision({
+        latestRevision: latestChangeRequestRevision,
+        acceptedRecords: restoredAcceptedRecords,
+        assessment: nextImpactAssessment,
+      });
+      if (diverged) {
+        const transition = transitionApprovalStatus({
+          currentState: approvalState,
+          nextStatus: 'revision_requested',
+          acceptedChangesCount: restoredAcceptedRecords.length,
+          approvalDate: '',
+          approvalNotes: `Restored brief ${snapshot.label} — working scope or estimates differ from ${latestChangeRequestRevision.label}; re-approval required.`,
+          activeRevision: latestChangeRequestRevision,
+          existingHistory: approvalHistory,
+        });
+        if (
+          transition.ok &&
+          transition.nextApprovalState &&
+          transition.historyEntry
+        ) {
+          setApprovalState(transition.nextApprovalState);
+          setApprovalHistory(
+            appendApprovalHistory(approvalHistory, transition.historyEntry)
+          );
+        }
+      }
+    }
+
     setHasUnsavedChanges(true);
 
     commitVersionSnapshot(
@@ -1100,7 +1243,8 @@ export default function App() {
       nextDeliverables,
       snapshot.requestText,
       nextScopeSession,
-      nextImpactAssessment
+      nextImpactAssessment,
+      nextTraceabilityState
     );
   };
 
@@ -1128,6 +1272,7 @@ export default function App() {
       approvalState,
       changeRequestVersions,
       approvalHistory,
+      traceabilityState,
     };
     const res = saveNamedDraft(draft);
     if (res.ok) {
@@ -1143,6 +1288,11 @@ export default function App() {
     const res = loadNamedDraft();
     if (!res.ok || !res.data) {
       if (res.error) setStorageError(res.error);
+      if (res.recoveredRequestText && !requestText.trim()) {
+        setRequestText(res.recoveredRequestText);
+        setAnalysis(null);
+        setView('workspace');
+      }
       setSavedDraftAt(null);
       return;
     }
@@ -1169,6 +1319,7 @@ export default function App() {
     setApprovalHistory(
       Array.isArray(draft.approvalHistory) ? draft.approvalHistory : []
     );
+    setTraceabilityState(draft.traceabilityState ?? createEmptyTraceabilityState());
     setImpactExportError(null);
     setImpactActionNotice(null);
     setImpactApprovalError(null);
@@ -1176,7 +1327,7 @@ export default function App() {
     setView('workspace');
     setHasUnsavedChanges(false);
     setErrorMessage(null);
-    setStorageError(null);
+    setStorageError(res.error ?? null);
   };
 
   const handleDiscardSavedDraft = () => {
@@ -1203,6 +1354,7 @@ export default function App() {
     setApprovalState(createInitialApprovalState());
     setChangeRequestVersions([]);
     setApprovalHistory([]);
+    setTraceabilityState(createEmptyTraceabilityState());
     setImpactExportError(null);
     setImpactActionNotice(null);
     setImpactApprovalError(null);
@@ -1273,6 +1425,7 @@ export default function App() {
         resolvedCategoryCount={liveCompleteness.resolvedCount}
         pendingScopeChangeCount={pendingScopeChangeCount}
         acceptedScopeChangeCount={acceptedScopeChanges.length}
+        traceabilityGapCount={traceabilityResult?.gaps.length ?? 0}
         hasUnsavedChanges={hasUnsavedChanges}
         savedDraftAt={savedDraftAt}
         autosaveStatus={autosaveStatus}
@@ -1400,6 +1553,20 @@ export default function App() {
           onSaveRevision={handleSaveChangeRequestRevision}
           onExportPdf={handleExportChangeRequestPdf}
           onTransitionApproval={handleTransitionApproval}
+          onGoToScopeChanges={() => setActiveTab('scope')}
+        />
+      )}
+
+      {analysis && activeTab === 'traceability' && traceabilityResult && (
+        <TraceabilityPanel
+          traceability={traceabilityResult}
+          briefFields={briefFields}
+          deliverables={deliverables}
+          isDemo={analysis.is_demo}
+          onUpdateOverride={handleUpdateTraceabilityOverride}
+          onResetOverride={handleResetTraceabilityOverride}
+          onGoToQuestions={() => setActiveTab('questions')}
+          onGoToBrief={() => setActiveTab('brief')}
           onGoToScopeChanges={() => setActiveTab('scope')}
         />
       )}

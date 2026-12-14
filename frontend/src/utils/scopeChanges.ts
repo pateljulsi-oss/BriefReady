@@ -163,18 +163,26 @@ export function buildScopeBaseline(params: {
     const mappedCategory = BRIEF_KEY_TO_CATEGORY[field.key];
     if (!mappedCategory) continue;
     if (!field.edited_by_user) continue;
-    if (!field.value.trim() || field.value.trim().toLowerCase() === 'to be confirmed') {
+    if (
+      !field.value.trim() ||
+      field.value.trim().toLowerCase() === 'to be confirmed'
+    ) {
       continue;
     }
 
     const segments = field.value
       .split(';')
       .map((part) => part.trim())
-      .filter((part) => part.length > 0 && part.toLowerCase() !== 'to be confirmed');
+      .filter(
+        (part) =>
+          part.length > 0 && part.toLowerCase() !== 'to be confirmed'
+      );
 
     segments.forEach((segment, idx) => {
+      const bfId = `BF-${field.key}-${idx + 1}`;
+      if (supersededSet.has(bfId)) return;
       pushItem({
-        id: `BF-${field.key}-${idx + 1}`,
+        id: bfId,
         title: segment,
         category: mappedCategory,
         category_label: CATEGORY_LABELS[mappedCategory],
@@ -186,6 +194,7 @@ export function buildScopeBaseline(params: {
 
   for (const d of deliverables) {
     if (!d.is_confirmed || d.finding_id !== null) continue;
+    if (supersededSet.has(d.id)) continue;
     pushItem({
       id: d.id,
       title: d.text,
@@ -256,7 +265,10 @@ function matchesBaselineTarget(
     if (normPart === normTitle || normNoId === normTitle) {
       return true;
     }
-    if (normPart.endsWith(`: ${normTitle}`) || normNoId.endsWith(`: ${normTitle}`)) {
+    if (
+      normPart.endsWith(`: ${normTitle}`) ||
+      normNoId.endsWith(`: ${normTitle}`)
+    ) {
       return true;
     }
   }
@@ -302,7 +314,11 @@ function replaceOrAppendPart(
   const deduped: string[] = [];
   for (const item of next) {
     const norm = normalizeTitleKey(stripIdSuffix(item));
-    if (!deduped.some((existing) => normalizeTitleKey(stripIdSuffix(existing)) === norm)) {
+    if (
+      !deduped.some(
+        (existing) => normalizeTitleKey(stripIdSuffix(existing)) === norm
+      )
+    ) {
       deduped.push(item);
     }
   }
@@ -339,6 +355,11 @@ export function applyAcceptedScopeChange({
   const isReplacement =
     change.change_type === 'changed' || change.change_type === 'conflict';
 
+  const pruneTargetSourceId = (sourceIds: string[]): string[] =>
+    change.related_baseline_id && (isRemoval || isReplacement)
+      ? sourceIds.filter((id) => id !== change.related_baseline_id)
+      : sourceIds;
+
   const nextBriefFields = briefFields.map((field) => {
     const parts = splitFieldParts(field.value);
 
@@ -366,6 +387,7 @@ export function applyAcceptedScopeChange({
         ...field,
         value: formatted.value,
         is_confirmed: formatted.is_confirmed,
+        source_finding_ids: pruneTargetSourceId(field.source_finding_ids),
         edited_by_user: true,
         answered_by_question_id: null,
       };
@@ -395,6 +417,7 @@ export function applyAcceptedScopeChange({
         ...field,
         value: formatted.value,
         is_confirmed: formatted.is_confirmed,
+        source_finding_ids: pruneTargetSourceId(field.source_finding_ids),
         edited_by_user: true,
         answered_by_question_id: null,
       };
@@ -424,9 +447,39 @@ export function applyAcceptedScopeChange({
         ...field,
         value: formatted.value,
         is_confirmed: formatted.is_confirmed,
+        source_finding_ids: pruneTargetSourceId(field.source_finding_ids),
         edited_by_user: true,
         answered_by_question_id: null,
       };
+    }
+
+    // Cross-category conflict/replacement/removal cleanup: if the superseded or removed
+    // baseline item lives in another brief field (e.g., "No online payments" in `constraints`
+    // overridden by "Include Stripe checkout" in `features`), remove it cleanly from that field.
+    if (
+      (isRemoval || isReplacement) &&
+      field.key !== 'unresolved_decisions' &&
+      (change.related_baseline_id || change.related_baseline_title)
+    ) {
+      const cleanedParts = removeMatchingParts(
+        parts,
+        change.related_baseline_id,
+        change.related_baseline_title
+      );
+      const hadMatchingSourceId =
+        Boolean(change.related_baseline_id) &&
+        field.source_finding_ids.includes(change.related_baseline_id!);
+      if (cleanedParts.length !== parts.length || hadMatchingSourceId) {
+        const formatted = formatParts(cleanedParts);
+        return {
+          ...field,
+          value: formatted.value,
+          is_confirmed: formatted.is_confirmed,
+          source_finding_ids: pruneTargetSourceId(field.source_finding_ids),
+          edited_by_user: true,
+          answered_by_question_id: null,
+        };
+      }
     }
 
     return field;

@@ -2,11 +2,19 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
   ActiveWorkspaceSnapshot,
   AnalyzeResponse,
+  ApprovalHistoryEntry,
   BriefField,
   ClarificationQuestion,
   DeliverableItem,
   SavedDraft,
 } from '../types/analysis';
+import { createEmptyScopeSession } from './scopeChanges';
+import {
+  appendChangeRequestRevision,
+  buildChangeRequestDocument,
+  createEmptyImpactAssessment,
+  createInitialApprovalState,
+} from './scopeImpact';
 import {
   ACTIVE_WORKSPACE_STORAGE_KEY,
   DRAFT_STORAGE_KEY,
@@ -71,9 +79,45 @@ function makeBaseCandidate(projectId = 'proj_alpha') {
     is_demo: true,
     mode_label: 'Demo',
     warnings: [],
-    confirmed: [],
+    confirmed: [
+      {
+        id: 'C1',
+        status: 'confirmed',
+        title: 'Consulting website',
+        description: 'Website for consulting business.',
+        category: 'project_type',
+        category_label: 'Project type',
+        priority: 'medium',
+        evidence: {
+          quote: 'website for consulting business',
+          start: 7,
+          end: 36,
+          verified: true,
+          claim_supported: true,
+        },
+        reason: null,
+        related_question_id: null,
+        related_question_text: null,
+        downgraded: false,
+      },
+    ],
     unclear: [],
-    missing: [],
+    missing: [
+      {
+        id: 'M1',
+        status: 'missing',
+        title: 'Pages or screens',
+        description: 'No page list stated.',
+        category: 'pages',
+        category_label: 'Pages',
+        priority: 'high',
+        evidence: null,
+        reason: null,
+        related_question_id: 'Q1',
+        related_question_text: 'Which pages?',
+        downgraded: false,
+      },
+    ],
     vague_terms: [],
     questions,
     brief_fields: briefFields,
@@ -94,8 +138,8 @@ function makeBaseCandidate(projectId = 'proj_alpha') {
     totalCount: 9,
     requestText: analysis.original_request,
     analysis,
-    unclearFindings: [],
-    missingFindings: [],
+    unclearFindings: analysis.unclear,
+    missingFindings: analysis.missing,
     questions,
     briefFields,
     deliverables,
@@ -153,7 +197,14 @@ describe('Meaningful brief version history & browser persistence', () => {
 
   it('records initial v1 snapshot and skips duplicate snapshots when nothing changed', () => {
     const base = makeBaseCandidate();
-    expect(computeVersionDiff(null, base.briefFields, base.deliverables, base.questions)).toEqual([]);
+    expect(
+      computeVersionDiff(
+        null,
+        base.briefFields,
+        base.deliverables,
+        base.questions
+      )
+    ).toEqual([]);
 
     const r1 = recordMeaningfulVersion([], base);
     expect(r1.created).toBe(true);
@@ -174,12 +225,22 @@ describe('Meaningful brief version history & browser persistence', () => {
 
     const updatedBrief = baseA.briefFields.map((f) =>
       f.key === 'pages'
-        ? { ...f, value: 'Home, Services, Contact', is_confirmed: true, answered_by_question_id: 'Q1' }
+        ? {
+            ...f,
+            value: 'Home, Services, Contact',
+            is_confirmed: true,
+            answered_by_question_id: 'Q1',
+          }
         : f
     );
     const updatedQuestions = baseA.questions.map((q) =>
       q.id === 'Q1'
-        ? { ...q, answer: 'Home, Services, Contact', resolved: true, clarification_status: 'decision_confirmed' as const }
+        ? {
+            ...q,
+            answer: 'Home, Services, Contact',
+            resolved: true,
+            clarification_status: 'decision_confirmed' as const,
+          }
         : q
     );
 
@@ -217,7 +278,12 @@ describe('Meaningful brief version history & browser persistence', () => {
     expect(rB.versions[0].label).toBe('v1');
 
     const v1: BriefVersionSnapshot = r2.versions[0];
-    const diffCheck = computeVersionDiff(v1, updatedBrief, baseA.deliverables, updatedQuestions);
+    const diffCheck = computeVersionDiff(
+      v1,
+      updatedBrief,
+      baseA.deliverables,
+      updatedQuestions
+    );
     expect(diffCheck.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -317,9 +383,9 @@ describe('Meaningful brief version history & browser persistence', () => {
     expect(restored.data?.versions).toHaveLength(1);
   });
 
-  it('hydrates incomplete optional arrays safely and rejects invalid analysis shapes', () => {
+  it('hydrates incomplete optional arrays safely and rejects invalid analysis shapes while preserving recoverable requestText', () => {
     const base = makeBaseCandidate('proj_partial');
-    // Older/incomplete localStorage object missing optional arrays & answerDrafts
+    // Older/incomplete localStorage object missing optional arrays & malformed answerDrafts
     memStorage.setItem(
       ACTIVE_WORKSPACE_STORAGE_KEY,
       JSON.stringify({
@@ -336,11 +402,12 @@ describe('Meaningful brief version history & browser persistence', () => {
     const hydrated = loadActiveWorkspace();
     expect(hydrated.ok).toBe(true);
     expect(hydrated.data?.unclearFindings).toEqual([]);
-    expect(hydrated.data?.missingFindings).toEqual([]);
+    expect(hydrated.data?.missingFindings).toHaveLength(1);
+    expect(hydrated.data?.missingFindings[0].id).toBe('M1');
     expect(hydrated.data?.versions).toEqual([]);
     expect(hydrated.data?.answerDrafts).toEqual({});
 
-    // Malformed nested `analysis` shape must be rejected & cleared safely
+    // Malformed nested `analysis` shape must be rejected & cleared safely, while returning recoverable requestText
     memStorage.setItem(
       ACTIVE_WORKSPACE_STORAGE_KEY,
       JSON.stringify({
@@ -355,7 +422,224 @@ describe('Meaningful brief version history & browser persistence', () => {
     const badAnalysis = loadActiveWorkspace();
     expect(badAnalysis.ok).toBe(false);
     expect(badAnalysis.data).toBeNull();
+    expect(badAnalysis.recoveredRequestText).toBe(base.requestText);
     expect(memStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)).toBeNull();
+
+    // Non-array completeness.categories or invalid evidence_stats must also be rejected
+    memStorage.setItem(
+      ACTIVE_WORKSPACE_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        requestText: base.requestText,
+        analysis: {
+          ...base.analysis,
+          completeness: {
+            resolved_count: 1,
+            total_count: 9,
+            explanation: 'Bad',
+            categories: 'not-an-array',
+          },
+        },
+        questions: [],
+        briefFields: [],
+        deliverables: [],
+      })
+    );
+    const badCategories = loadActiveWorkspace();
+    expect(badCategories.ok).toBe(false);
+    expect(badCategories.data).toBeNull();
+    expect(badCategories.recoveredRequestText).toBe(base.requestText);
+  });
+
+  it('filters corrupted individual nested records and non-string answerDrafts without deleting valid workspace data', () => {
+    const base = makeBaseCandidate('proj_filter');
+    const { versions } = recordMeaningfulVersion([], base);
+
+    const crDoc = buildChangeRequestDocument({
+      analysis: base.analysis,
+      questions: base.questions,
+      deliverables: base.deliverables,
+      scopeSession: createEmptyScopeSession(),
+      assessment: createEmptyImpactAssessment('Consulting Site'),
+      approvalState: createInitialApprovalState(),
+    });
+    const { revisions: validCrRevs } = appendChangeRequestRevision({
+      existing: [],
+      document: crDoc,
+      assessment: createEmptyImpactAssessment('Consulting Site'),
+    });
+
+    const validApprovalEvent: ApprovalHistoryEntry = {
+      id: 'APR-1',
+      timestamp: '2026-12-14T10:00:00.000Z',
+      fromStatus: 'draft',
+      toStatus: 'awaiting_client_approval',
+      changeRequestVersionId: 'CR-v1',
+      changeRequestVersionLabel: 'CR-v1',
+      approvalDate: null,
+      notes: 'Sent to client',
+      recordedBy: 'freelancer_manual',
+    };
+
+    memStorage.setItem(
+      ACTIVE_WORKSPACE_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        projectId: 'proj_filter',
+        savedAt: '2026-12-14T10:00:00.000Z',
+        view: 'workspace',
+        activeTab: 'questions',
+        requestText: base.requestText,
+        analysis: {
+          ...base.analysis,
+          confirmed: [
+            ...base.analysis.confirmed,
+            { id: '', title: 'Missing ID' },
+            null,
+          ],
+          unclear: [
+            {
+              id: 'U1',
+              status: 'unclear',
+              title: 'Visual style',
+              category: 'design_direction',
+              evidence: { quote: 'bad', start: 10, end: 2, verified: true },
+            },
+            'corrupted-string-entry',
+          ],
+        },
+        questions: [
+          ...base.questions,
+          { id: 'Q-bad', question: 'Missing category' },
+          null,
+        ],
+        answerDrafts: {
+          Q1: 'Home, About, Contact',
+          Q2: 42,
+          Q3: null,
+          Q4: { nested: true },
+        },
+        briefFields: [
+          ...base.briefFields,
+          { key: '', label: 'Broken key' },
+        ],
+        deliverables: [
+          ...base.deliverables,
+          { id: 'D-bad' },
+        ],
+        versions: [
+          ...versions,
+          { id: 'v-corrupt', versionNumber: 'NaN', label: 'v2', analysis: null },
+        ],
+        changeRequestVersions: [
+          ...validCrRevs,
+          { id: 'CR-broken', versionNumber: 2, label: 'CR-v2', document: {} },
+        ],
+        approvalHistory: [
+          validApprovalEvent,
+          { id: 'APR-bad', fromStatus: 'invented', toStatus: 'approved' },
+        ],
+      })
+    );
+
+    const loaded = loadActiveWorkspace();
+    expect(loaded.ok).toBe(true);
+    expect(loaded.data).not.toBeNull();
+    expect(loaded.error).toContain('skipped');
+
+    // Valid records preserved; corrupted entries filtered out
+    expect(loaded.data?.analysis?.confirmed).toHaveLength(1);
+    expect(loaded.data?.analysis?.unclear).toHaveLength(1);
+    // Reversed evidence span (start 10 > end 2) safely nulled instead of crashing
+    expect(loaded.data?.analysis?.unclear[0].evidence).toBeNull();
+    expect(loaded.data?.questions).toHaveLength(1);
+    expect(loaded.data?.briefFields).toHaveLength(2);
+    expect(loaded.data?.deliverables).toHaveLength(1);
+    expect(loaded.data?.versions).toHaveLength(1);
+    expect(loaded.data?.changeRequestVersions).toHaveLength(1);
+    expect(loaded.data?.approvalHistory).toHaveLength(1);
+    // Only string answerDrafts restored
+    expect(loaded.data?.answerDrafts).toEqual({ Q1: 'Home, About, Contact' });
+  });
+
+  it('safely hydrates older saved drafts missing newer schema fields', () => {
+    const base = makeBaseCandidate('proj_legacy_draft');
+    // Minimal older draft missing normalized_request, warnings, vague_terms, questions/briefFields/deliverables on top-level,
+    // and missing newer optional fields on nested records
+    memStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        requestText: base.requestText,
+        analysis: {
+          original_request: base.requestText,
+          confirmed: [
+            {
+              id: 'C1',
+              status: 'confirmed',
+              title: 'Consulting website',
+              category: 'project_type',
+              evidence: {
+                quote: 'website for consulting business',
+                start: 7,
+                end: 36,
+                verified: true,
+              },
+            },
+          ],
+          unclear: [],
+          missing: [],
+          questions: [
+            {
+              id: 'Q1',
+              question: 'Which pages?',
+              category: 'pages',
+              answer: 'Home, Services',
+              resolved: true,
+            },
+          ],
+          brief_fields: [
+            {
+              key: 'pages',
+              label: 'Pages or screens',
+              value: 'Home, Services',
+              is_confirmed: true,
+            },
+          ],
+          deliverables: [
+            {
+              id: 'D1',
+              text: 'Consulting website',
+            },
+          ],
+          completeness: {
+            resolved_count: 1,
+            total_count: 9,
+          },
+          evidence_stats: {
+            total_quotes: 1,
+            verified_quotes: 1,
+          },
+        },
+      })
+    );
+
+    const loaded = loadNamedDraft();
+    expect(loaded.ok).toBe(true);
+    expect(loaded.data).not.toBeNull();
+    expect(loaded.data?.step).toBe('review');
+    expect(loaded.data?.reviewTab).toBe('findings');
+    expect(loaded.data?.analysis.warnings).toEqual([]);
+    expect(loaded.data?.analysis.vague_terms).toEqual([]);
+    expect(loaded.data?.analysis.completeness.categories).toEqual([]);
+    expect(loaded.data?.questions).toHaveLength(1);
+    expect(loaded.data?.questions[0].clarification_status).toBe(
+      'decision_confirmed'
+    );
+    expect(loaded.data?.questions[0].finding_ids).toEqual([]);
+    expect(loaded.data?.briefFields[0].source_finding_ids).toEqual([]);
+    expect(loaded.data?.deliverables[0].is_confirmed).toBe(true);
+    expect(loaded.data?.deliverables[0].completed).toBe(false);
+    expect(loaded.data?.traceabilityState).toEqual({ overrides: {} });
   });
 
   it('handles corrupted localStorage JSON and QuotaExceededError without crashing', () => {
@@ -369,6 +653,20 @@ describe('Meaningful brief version history & browser persistence', () => {
     const corruptedDraft = loadNamedDraft();
     expect(corruptedDraft.ok).toBe(false);
     expect(corruptedDraft.data).toBeNull();
+
+    memStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        requestText: 'Keep my typed request text',
+        analysis: { original_request: 'x', confirmed: 'corrupted' },
+      })
+    );
+    const recoveredDraft = loadNamedDraft();
+    expect(recoveredDraft.ok).toBe(false);
+    expect(recoveredDraft.data).toBeNull();
+    expect(recoveredDraft.recoveredRequestText).toBe(
+      'Keep my typed request text'
+    );
 
     const base = makeBaseCandidate('proj_quota');
     memStorage.forceQuotaError = true;

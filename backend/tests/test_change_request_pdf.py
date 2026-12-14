@@ -214,3 +214,59 @@ def test_change_request_pdf_endpoint_validates_empty_negative_and_approval_date(
     )
     assert res_app.status_code == 200
     assert res_app.content.startswith(b"%PDF-")
+
+
+def test_change_request_pdf_validates_manual_calendar_deadlines_and_preserves_not_provided() -> None:
+    payload = _sample_change_request_payload()
+
+    for bad_date in (
+        "2027-02-29",
+        "February 30, 2027",
+        "April 31, 2027",
+        "02/30/2027",
+        "ASAP",
+        "Invalid date",
+    ):
+        bad_orig = payload.model_copy(update={"original_deadline": bad_date})
+        assert (
+            client.post(
+                "/export/change-request/pdf", json=bad_orig.model_dump(mode="json")
+            ).status_code
+            == 422
+        )
+
+        bad_rev = payload.model_copy(update={"revised_deadline": bad_date})
+        assert (
+            client.post(
+                "/export/change-request/pdf", json=bad_rev.model_dump(mode="json")
+            ).status_code
+            == 422
+        )
+
+    # Valid manual leap-year date and "Not provided" revised deadline succeed without auto-calculation
+    valid_manual = payload.model_copy(
+        update={
+            "original_deadline": "10 May 2027",
+            "revised_deadline": "2028-02-29",
+        }
+    )
+    revalidated = revalidate_change_request_payload(valid_manual)
+    assert revalidated.original_deadline == "10 May 2027"
+    assert revalidated.revised_deadline == "2028-02-29"
+
+    not_provided_rev = payload.model_copy(
+        update={
+            "original_deadline": "May 10, 2027",
+            "revised_deadline": "Not provided",
+        }
+    )
+    revalidated_np = revalidate_change_request_payload(not_provided_rev)
+    assert revalidated_np.original_deadline == "May 10, 2027"
+    assert revalidated_np.revised_deadline == "Not provided"
+    assert (
+        client.post(
+            "/export/change-request/pdf",
+            json=not_provided_rev.model_dump(mode="json"),
+        ).status_code
+        == 200
+    )

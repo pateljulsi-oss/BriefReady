@@ -305,6 +305,7 @@ export interface ImpactValidationErrors {
   additionalCostInput?: string;
   originalEffortInput?: string;
   additionalEffortInput?: string;
+  originalDeadlineInput?: string;
   revisedDeadlineInput?: string;
   approvalDate?: string;
 }
@@ -468,6 +469,122 @@ export interface ChangeRequestExportPayload {
   approval_notice: string;
 }
 
+// --- Requirement Traceability Contracts ---
+
+export type RequirementStatus =
+  | 'Confirmed'
+  | 'Needs Clarification'
+  | 'Unresolved'
+  | 'Superseded'
+  | 'Removed';
+
+export type EvidenceVerificationStatus =
+  | 'verified'
+  | 'unverified_or_broken'
+  | 'not_applicable';
+
+export type RequirementReviewState = 'unreviewed' | 'reviewed';
+
+export interface RequirementHistoryEntry {
+  timestamp: string;
+  event: string;
+  detail: string;
+}
+
+export interface RequirementTraceabilityOverride {
+  briefSectionKey?: string | null;
+  deliverableIds?: string[];
+  reviewState?: RequirementReviewState;
+  reviewNote?: string;
+  reviewedAt?: string | null;
+}
+
+export interface TraceabilityWorkspaceState {
+  overrides: Record<string, RequirementTraceabilityOverride>;
+}
+
+export interface TraceabilityRecord {
+  id: string;
+  sourceId: string;
+  sourceOrigin:
+    | 'original_confirmed'
+    | 'original_unclear'
+    | 'original_missing'
+    | 'clarification_custom'
+    | 'accepted_scope_change';
+  title: string;
+  description: string;
+  category: DecisionCategory;
+  categoryLabel: string;
+  status: RequirementStatus;
+  evidenceQuote: string | null;
+  evidenceSourceLabel: string;
+  evidenceStart: number | null;
+  evidenceEnd: number | null;
+  evidenceStatus: EvidenceVerificationStatus;
+  evidenceStatusNote: string;
+  briefSectionKey: string | null;
+  briefSectionLabel: string;
+  briefMappingUncertain: boolean;
+  deliverableIds: string[];
+  deliverableLabels: string[];
+  deliverableApplicable: boolean;
+  clarificationQuestionIds: string[];
+  acceptedScopeChangeIds: string[];
+  supersededByChangeId: string | null;
+  supersedesRequirementId: string | null;
+  reviewState: RequirementReviewState;
+  reviewNote: string;
+  reviewedAt: string | null;
+  history: RequirementHistoryEntry[];
+  relevantVersionLabels: string[];
+}
+
+export type TraceabilityGapType =
+  | 'missing_brief_section'
+  | 'missing_deliverable'
+  | 'needs_clarification'
+  | 'superseded'
+  | 'broken_evidence';
+
+export interface TraceabilityGap {
+  requirementId: string;
+  requirementTitle: string;
+  gapType: TraceabilityGapType;
+  label: string;
+  detail: string;
+}
+
+export interface TraceabilitySummaryCounts {
+  total: number;
+  confirmed: number;
+  needsClarification: number;
+  unresolved: number;
+  superseded: number;
+  removed: number;
+}
+
+export interface TraceabilityCoverageSummary {
+  totalActive: number;
+  confirmedCount: number;
+  unresolvedOrClarifyingCount: number;
+  bothBriefAndDeliverable: number;
+  briefOnly: number;
+  deliverableOnly: number;
+  neither: number;
+  fullyCoveredConfirmed: number;
+  confirmedMappingPercent: number;
+  overallScopeCoveragePercent: number;
+  explanation: string;
+}
+
+export interface TraceabilityAnalysisResult {
+  records: TraceabilityRecord[];
+  summary: TraceabilitySummaryCounts;
+  coverage: TraceabilityCoverageSummary;
+  gaps: TraceabilityGap[];
+}
+
 export interface VersionFieldDiff {
   label: string;
   before: string;
@@ -495,13 +612,14 @@ export interface BriefVersionSnapshot {
   deliverables: DeliverableItem[];
   scopeSession?: ScopeChangeSessionState | null;
   impactAssessment?: ScopeImpactAssessment | null;
+  traceabilityState?: TraceabilityWorkspaceState | null;
 }
 
 export interface SavedDraft {
   projectId: string;
   savedAt: string;
   step: AppStep;
-  reviewTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
+  reviewTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact' | 'traceability';
   requestText: string;
   analysis: AnalyzeResponse;
   questions: ClarificationQuestion[];
@@ -513,6 +631,7 @@ export interface SavedDraft {
   approvalState?: ApprovalState | null;
   changeRequestVersions?: ChangeRequestRevision[];
   approvalHistory?: ApprovalHistoryEntry[];
+  traceabilityState?: TraceabilityWorkspaceState | null;
 }
 
 export interface ActiveWorkspaceSnapshot {
@@ -520,7 +639,7 @@ export interface ActiveWorkspaceSnapshot {
   projectId: string;
   savedAt: string;
   view: 'home' | 'workspace';
-  activeTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
+  activeTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact' | 'traceability';
   requestText: string;
   analysis: AnalyzeResponse | null;
   unclearFindings: Finding[];
@@ -536,4 +655,5 @@ export interface ActiveWorkspaceSnapshot {
   approvalState?: ApprovalState | null;
   changeRequestVersions?: ChangeRequestRevision[];
   approvalHistory?: ApprovalHistoryEntry[];
+  traceabilityState?: TraceabilityWorkspaceState | null;
 }

@@ -6,11 +6,14 @@ from datetime import datetime
 import ipaddress
 import json
 import logging
+import math
+import threading
 import time
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.analyzer import (
     AnalysisProviderError,
@@ -39,7 +42,123 @@ from app.schemas import (
 from app.scope_changes import compare_message_against_scope
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("briefready")
+
+
+class _PayloadTooLargeError(Exception):
+    pass
+
+
+class MaxBodySizeMiddleware:
+    """Pure ASGI middleware enforcing raw request byte limits safely with StreamingResponse."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        max_bytes = settings.max_request_body_bytes
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        raw_content_length = headers.get(b"content-length")
+
+        if raw_content_length is not None:
+            try:
+                declared_len = int(raw_content_length.decode("ascii"))
+                if declared_len < 0:
+                    raise ValueError("negative")
+            except (UnicodeDecodeError, ValueError):
+                res = JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header."},
+                )
+                await res(scope, receive, send)
+                return
+
+            if declared_len > max_bytes:
+                res = JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": (
+                            f"Request body exceeds maximum allowed size "
+                            f"({max_bytes:,} bytes)."
+                        )
+                    },
+                )
+                await res(scope, receive, send)
+                return
+
+        total_bytes = 0
+        response_started = False
+
+        async def guarded_receive():
+            nonlocal total_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                body_chunk = message.get("body", b"")
+                total_bytes += len(body_chunk)
+                if total_bytes > max_bytes:
+                    raise _PayloadTooLargeError()
+            return message
+
+        async def tracked_send(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, tracked_send)
+        except _PayloadTooLargeError:
+            if not response_started:
+                res = JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": (
+                            f"Request body exceeds maximum allowed size "
+                            f"({max_bytes:,} bytes)."
+                        )
+                    },
+                )
+                await res(scope, receive, send)
+
+
+class SecurityHeadersMiddleware:
+    """Attach defensive HTTP security headers without altering CORS or SSE headers."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers: list[tuple[bytes, bytes]] = list(
+                    message.get("headers", [])
+                )
+                existing = {k.lower() for k, _ in raw_headers}
+                defaults = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"x-xss-protection", b"0"),
+                ]
+                for hdr_name, hdr_val in defaults:
+                    if hdr_name not in existing:
+                        raw_headers.append((hdr_name, hdr_val))
+                if b"cache-control" not in existing:
+                    raw_headers.append((b"cache-control", b"no-store"))
+                message["headers"] = raw_headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 @asynccontextmanager
@@ -51,10 +170,13 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="BriefReady API",
     description="Stateless, evidence-linked project requirement clarification API.",
-    version="0.5.1",
+    version="0.6.0",
     lifespan=lifespan,
 )
 
+# Middleware registration order: outermost runs first on request & last on response.
+app.add_middleware(MaxBodySizeMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -64,9 +186,45 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    safe_errors = [
+        {
+            "loc": [str(part) for part in err.get("loc", ())],
+            "msg": str(err.get("msg", "Invalid value")),
+            "type": str(err.get("type", "value_error")),
+        }
+        for err in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    logger.error(
+        "Unhandled exception (%s) on %s %s",
+        type(exc).__name__,
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "An unexpected internal server error occurred. Please try again."
+        },
+    )
+
+
 RATE_LIMIT_MAX = 30
 RATE_LIMIT_WINDOW_SECONDS = 60.0
+_MAX_TRACKED_IPS = 1024
 _request_timestamps: dict[str, list[float]] = defaultdict(list)
+_rate_limit_lock = threading.Lock()
 
 
 def _is_trusted_proxy(peer_host: str | None) -> bool:
@@ -92,7 +250,7 @@ def _extract_trusted_forwarded_ip(request: Request) -> str | None:
         for part in header_val.split(",")
         if part.strip()
     ]
-    if not parts:
+    if not parts or len(parts) > 50:
         return None
 
     hops = max(1, settings.trusted_proxy_hops)
@@ -132,20 +290,51 @@ def _client_ip(request: Request) -> str:
         return peer_host
 
 
+def _prune_stale_rate_limit_entries(now: float) -> None:
+    stale_keys = [
+        ip
+        for ip, timestamps in _request_timestamps.items()
+        if not timestamps or (now - timestamps[-1]) >= RATE_LIMIT_WINDOW_SECONDS
+    ]
+    for ip in stale_keys:
+        del _request_timestamps[ip]
+
+    if len(_request_timestamps) > _MAX_TRACKED_IPS:
+        overflow = len(_request_timestamps) - _MAX_TRACKED_IPS
+        oldest_ips = sorted(
+            _request_timestamps.keys(),
+            key=lambda ip: _request_timestamps[ip][-1]
+            if _request_timestamps[ip]
+            else 0.0,
+        )
+        for ip in oldest_ips[:overflow]:
+            del _request_timestamps[ip]
+
+
 def _check_rate_limit(client_ip: str) -> None:
     now = time.monotonic()
-    recent = [
-        ts
-        for ts in _request_timestamps[client_ip]
-        if now - ts < RATE_LIMIT_WINDOW_SECONDS
-    ]
-    if len(recent) >= RATE_LIMIT_MAX:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many requests. Please wait a minute before trying again.",
-        )
-    recent.append(now)
-    _request_timestamps[client_ip] = recent
+    with _rate_limit_lock:
+        if len(_request_timestamps) > _MAX_TRACKED_IPS:
+            _prune_stale_rate_limit_entries(now)
+
+        recent = [
+            ts
+            for ts in _request_timestamps[client_ip]
+            if now - ts < RATE_LIMIT_WINDOW_SECONDS
+        ]
+        if len(recent) >= RATE_LIMIT_MAX:
+            _request_timestamps[client_ip] = recent
+            retry_after = max(
+                1,
+                int(math.ceil(RATE_LIMIT_WINDOW_SECONDS - (now - recent[0]))),
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait a minute before trying again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        recent.append(now)
+        _request_timestamps[client_ip] = recent
 
 
 def _validate_and_normalize_input(raw_text: str) -> str:
@@ -349,7 +538,8 @@ async def analyze_client_request_stream(
                     }
                 )
             )
-        except Exception:
+        except Exception as exc:
+            logger.error("Unexpected SSE worker error (%s)", type(exc).__name__)
             await queue.put(
                 sse_line(
                     {
@@ -456,7 +646,17 @@ def export_brief_pdf(
             detail="Brief fields cannot be empty when exporting PDF.",
         )
 
-    pdf_bytes = generate_brief_pdf(payload)
+    try:
+        pdf_bytes = generate_brief_pdf(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Brief PDF export failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not generate the PDF brief due to a formatting error.",
+        ) from exc
+
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -502,6 +702,12 @@ def export_change_request_pdf(
         pdf_bytes = generate_change_request_pdf(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Change Request PDF export failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not generate the Change Request PDF due to a formatting error.",
+        ) from exc
 
     return Response(
         content=pdf_bytes,

@@ -125,6 +125,21 @@ def test_explicit_removal_detected_and_absent_items_never_marked_removed() -> No
     assert not any(c.change_type == "potential_removal" for c in add_res.changes)
 
 
+def test_single_clause_multi_removal_and_unmatched_removal_are_handled_safely() -> None:
+    multi_remove = "Please remove the homepage and consultation booking."
+    res = compare_message_against_scope(_baseline_fixture(), multi_remove)
+    assert len(res.changes) == 2
+    assert all(c.change_type == "potential_removal" for c in res.changes)
+    assert {c.related_baseline_id for c in res.changes} == {"C1", "C3"}
+
+    # Removing an item not present in baseline must go to needs_review (not silently added as a constraint)
+    unmatched = "Remove the pricing page."
+    res_unmatched = compare_message_against_scope(_baseline_fixture(), unmatched)
+    assert len(res_unmatched.changes) == 1
+    assert res_unmatched.changes[0].change_type == "needs_review"
+    assert res_unmatched.changes[0].can_accept_as_confirmed is False
+
+
 def test_vague_suggestions_exploratory_questions_and_injections_stay_unconfirmed() -> None:
     new_msg = (
         "Maybe we could add dark mode later? "
@@ -200,8 +215,6 @@ def test_opposite_polarity_for_a_strong_baseline_match_is_a_conflict() -> None:
 
     res = compare_message_against_scope(baseline, new_msg)
 
-    # The baseline has a confirmed page scope containing Blog. A direct opposite
-    # decision must be reviewed as a conflict, not silently treated as unchanged.
     assert any(
         change.change_type == "conflict"
         and change.related_baseline_id == "Q1"
@@ -235,8 +248,6 @@ def test_non_removal_negation_against_confirmed_blog_scope_is_not_unchanged() ->
 
     res = compare_message_against_scope(baseline, new_msg)
 
-    # This is an explicit negative decision, but not an explicit removal command.
-    # It should be surfaced for review as a conflict rather than silently ignored.
     assert any(
         change.change_type == "conflict"
         and change.related_baseline_id == "Q1"

@@ -31,6 +31,11 @@ REMOVAL_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 
+REMOVE_TARGET_REQUIRED_PATTERN = re.compile(
+    r"\b(remove|drop|delete|eliminate|scrap|omit|cancel|take\s+out|get\s+rid\s+of)\b",
+    flags=re.IGNORECASE,
+)
+
 EXPLICIT_CHANGE_PATTERN = re.compile(
     r"\b(change|changed|update|updated|modify|modified|move|moved|push|pushed|"
     r"extend|extended|delay|delayed|reschedule|rescheduled|switch|switched|"
@@ -424,6 +429,38 @@ def _best_matching_baseline(
     return best_item, best_score
 
 
+def _select_distinct_removal_targets(
+    clause_text: str,
+    matched_pairs: list[tuple[ScopeBaselineItem, int]],
+    best_base: ScopeBaselineItem | None,
+    match_score: int,
+) -> list[ScopeBaselineItem]:
+    """
+    Return distinct baseline targets explicitly referenced in a removal clause without
+    duplicating two baseline items that match the exact same clause token (e.g. C2 & Q1).
+    """
+    if not matched_pairs:
+        return [best_base] if best_base is not None and match_score >= 1 else []
+
+    clause_tokens = _meaningful_tokens(clause_text)
+    remaining_tokens = set(clause_tokens)
+    selected: list[ScopeBaselineItem] = []
+
+    for item, _score in matched_pairs:
+        base_tokens = _meaningful_tokens(f"{item.title} {item.quote or ''}")
+        newly_covered = {
+            tok for tok in remaining_tokens if _scope_tokens_match(tok, base_tokens)
+        }
+        if not newly_covered:
+            continue
+        selected.append(item)
+        remaining_tokens -= newly_covered
+
+    if not selected and best_base is not None and match_score >= 1:
+        selected.append(best_base)
+    return selected
+
+
 def compare_message_against_scope(
     baseline_items: list[ScopeBaselineItem],
     new_message: str,
@@ -565,9 +602,6 @@ def compare_message_against_scope(
                     if cap_label.startswith("__internal_conflict__:"):
                         continue
                     if cap_label in base_pol and base_pol[cap_label] != c_affirmed:
-                        # If a strongly matched baseline item shares the same polarity and
-                        # this clause is an explicit modification/preservation of it, do not
-                        # misclassify as a conflict against an unrelated negated constraint.
                         matched_same_cap = any(
                             extract_capability_polarities(
                                 f"{sp.title} {sp.quote or ''}"
@@ -605,7 +639,9 @@ def compare_message_against_scope(
             )
             continue
 
-        if not has_explicit_removal and not (same_polarity_bases and (has_explicit_change_verb or has_keep_verb)):
+        if not has_explicit_removal and not (
+            same_polarity_bases and (has_explicit_change_verb or has_keep_verb)
+        ):
             clause_tokens_all = set(_tokenize(clause_text))
             for base_item in baseline_items:
                 base_neg = bool(
@@ -678,37 +714,60 @@ def compare_message_against_scope(
 
         # 4. Explicit removal check (NEVER infer removal from absence)
         if has_explicit_removal:
-            if best_base is not None and match_score >= 1:
-                base_was_negated = bool(
-                    NEGATION_PHRASE_PATTERN.search(
-                        f"{best_base.title} {best_base.quote or ''}"
-                    )
-                )
-                if base_was_negated and clause_is_neg:
-                    unchanged_matches.append(
-                        ScopeUnchangedMatch(
-                            quote=evidence_span.quote,
-                            related_baseline_id=best_base.id,
-                            related_baseline_title=best_base.title,
-                            note="Reaffirms an existing exclusion already in confirmed scope.",
+            removal_targets = _select_distinct_removal_targets(
+                clause_text, matched_pairs, best_base, match_score
+            )
+            if removal_targets:
+                for target in removal_targets:
+                    base_was_negated = bool(
+                        NEGATION_PHRASE_PATTERN.search(
+                            f"{target.title} {target.quote or ''}"
                         )
                     )
-                    continue
+                    if base_was_negated and clause_is_neg:
+                        unchanged_matches.append(
+                            ScopeUnchangedMatch(
+                                quote=evidence_span.quote,
+                                related_baseline_id=target.id,
+                                related_baseline_title=target.title,
+                                note="Reaffirms an existing exclusion already in confirmed scope.",
+                            )
+                        )
+                        continue
 
+                    changes.append(
+                        DetectedScopeChange(
+                            id="",
+                            change_type="potential_removal",
+                            title=f"Remove: {target.title}",
+                            description=f'Client explicitly asked to remove or drop "{target.title}".',
+                            category=target.category,
+                            category_label=target.category_label,
+                            evidence=evidence_span,
+                            related_baseline_id=target.id,
+                            related_baseline_title=target.title,
+                            reason=f'Explicit removal phrasing matched existing confirmed item "{target.title}".',
+                            needs_human_review=True,
+                            can_accept_as_confirmed=True,
+                        )
+                    )
+                continue
+
+            if REMOVE_TARGET_REQUIRED_PATTERN.search(clause_text):
                 changes.append(
                     DetectedScopeChange(
                         id="",
-                        change_type="potential_removal",
-                        title=f"Remove: {best_base.title}",
-                        description=f'Client explicitly asked to remove or drop "{best_base.title}".',
-                        category=best_base.category,
-                        category_label=best_base.category_label,
+                        change_type="needs_review",
+                        title=_build_clause_title(clause_text),
+                        description=f'Removal phrasing "{evidence_span.quote}" did not match any confirmed baseline requirement.',
+                        category=clause_cat,
+                        category_label=cat_label,
                         evidence=evidence_span,
-                        related_baseline_id=best_base.id,
-                        related_baseline_title=best_base.title,
-                        reason=f'Explicit removal phrasing matched existing confirmed item "{best_base.title}".',
+                        related_baseline_id=None,
+                        related_baseline_title=None,
+                        reason="Client asked to remove an item not found in your confirmed baseline scope; review before modifying the brief.",
                         needs_human_review=True,
-                        can_accept_as_confirmed=True,
+                        can_accept_as_confirmed=False,
                     )
                 )
                 continue
@@ -920,7 +979,10 @@ def compare_message_against_scope(
                 )
                 continue
 
-            if not has_explicit_change_verb and (len(new_only_tokens) == 0 or (has_keep_verb and len(new_only_tokens) == 0)):
+            if not has_explicit_change_verb and (
+                len(new_only_tokens) == 0
+                or (has_keep_verb and len(new_only_tokens) == 0)
+            ):
                 unchanged_matches.append(
                     ScopeUnchangedMatch(
                         quote=evidence_span.quote,

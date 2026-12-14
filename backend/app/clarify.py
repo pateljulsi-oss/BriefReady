@@ -1,3 +1,4 @@
+from datetime import datetime
 import re
 
 from app.schemas import ClarifyEvaluateRequest, ClarifyEvaluateResponse
@@ -46,6 +47,49 @@ DATE_SIGNATURE_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 
+MONTH_INDEX: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+YEAR_FIRST_DATE_PATTERN = re.compile(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b")
+MDY_NAMED_DATE_PATTERN = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:\s*,\s*|\s+)(\d{4}))?\b",
+    flags=re.IGNORECASE,
+)
+DMY_NAMED_DATE_PATTERN = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?"
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:(?:\s*,\s*|\s+)(\d{4}))?\b",
+    flags=re.IGNORECASE,
+)
+SLASH_NUMERIC_DATE_PATTERN = re.compile(r"\b(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?\b")
+
 NEGATION_PATTERN = re.compile(
     r"\b(no|not|never|without|don't|do not|does not|doesn't|should not|shouldn't|"
     r"cannot|can't|won't|will not|exclude|excluding|excluded|free|unpaid)\b",
@@ -85,6 +129,50 @@ NAMED_PAGE_PATTERN = re.compile(
     r"signup|dashboard|profile|settings|checkout|cart|catalog|booking|landing)\b",
     flags=re.IGNORECASE,
 )
+
+
+def is_real_calendar_date(year: int, month: int, day: int) -> bool:
+    if not (1900 <= year <= 2100):
+        return False
+    try:
+        datetime(year, month, day)
+        return True
+    except ValueError:
+        return False
+
+
+def find_invalid_calendar_date(text: str) -> str | None:
+    for m in YEAR_FIRST_DATE_PATTERN.finditer(text):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not is_real_calendar_date(y, mo, d):
+            return f'"{m.group(0)}" is not a valid calendar date.'
+
+    for m in MDY_NAMED_DATE_PATTERN.finditer(text):
+        mo = MONTH_INDEX.get(m.group(1).lower())
+        d = int(m.group(2))
+        y = int(m.group(3)) if m.group(3) else 2024
+        if not mo or not is_real_calendar_date(y, mo, d):
+            return f'"{m.group(0)}" is not a valid calendar date.'
+
+    for m in DMY_NAMED_DATE_PATTERN.finditer(text):
+        d = int(m.group(1))
+        mo = MONTH_INDEX.get(m.group(2).lower())
+        y = int(m.group(3)) if m.group(3) else 2024
+        if not mo or not is_real_calendar_date(y, mo, d):
+            return f'"{m.group(0)}" is not a valid calendar date.'
+
+    without_year_first = YEAR_FIRST_DATE_PATTERN.sub(" ", text)
+    for m in SLASH_NUMERIC_DATE_PATTERN.finditer(without_year_first):
+        a, b = int(m.group(1)), int(m.group(2))
+        y_raw = m.group(3)
+        if y_raw:
+            y = 2000 + int(y_raw) if len(y_raw) == 2 else int(y_raw)
+        else:
+            y = 2024
+        if not (is_real_calendar_date(y, a, b) or is_real_calendar_date(y, b, a)):
+            return f'"{m.group(0)}" is not a valid calendar date.'
+
+    return None
 
 
 def extract_capability_polarities(text: str) -> dict[str, bool]:
@@ -280,7 +368,8 @@ def evaluate_clarification_answer(
 ) -> ClarifyEvaluateResponse:
     """
     Authoritative clarification answer evaluation for undecided phrasing, vague wording,
-    incomplete multi-part answers (including follow-ups), and clause-level contradictions.
+    invalid calendar dates, incomplete multi-part answers (including follow-ups),
+    and clause-level contradictions.
     """
     trimmed = req.answer.strip()
 
@@ -326,6 +415,16 @@ def evaluate_clarification_answer(
             follow_up_question=(
                 "Please replace tentative wording with concrete numbers, dates, or specific examples."
             ),
+        )
+
+    invalid_date_reason = find_invalid_calendar_date(trimmed)
+    if invalid_date_reason:
+        return ClarifyEvaluateResponse(
+            status="needs_clarification",
+            can_confirm=False,
+            is_incomplete=True,
+            reason=f"Invalid calendar date: {invalid_date_reason} Enter a real calendar date before confirming.",
+            follow_up_question='Please provide a valid calendar date (for example "July 15, 2026" or "2026-07-15").',
         )
 
     if req.category == "deadline" and not TEMPORAL_CONCRETE_PATTERN.search(trimmed):

@@ -7,6 +7,7 @@ import {
   FileSearch,
   GitBranch,
   HelpCircle,
+  ListChecks,
   Loader2,
   RotateCcw,
   Save,
@@ -15,7 +16,13 @@ import {
 import type { AnalyzeResponse } from '../types/analysis';
 import BriefReadyBrand from './BriefReadyMark';
 
-export type WorkspaceTab = 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
+export type WorkspaceTab =
+  | 'findings'
+  | 'questions'
+  | 'brief'
+  | 'scope'
+  | 'impact'
+  | 'traceability';
 export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 interface WorkspaceHeaderProps {
@@ -29,6 +36,7 @@ interface WorkspaceHeaderProps {
   resolvedCategoryCount: number;
   pendingScopeChangeCount?: number;
   acceptedScopeChangeCount?: number;
+  traceabilityGapCount?: number;
   hasUnsavedChanges: boolean;
   savedDraftAt: string | null;
   autosaveStatus?: AutosaveStatus;
@@ -39,7 +47,14 @@ interface WorkspaceHeaderProps {
   onSelectTab: (tab: WorkspaceTab) => void;
 }
 
-const TABS: WorkspaceTab[] = ['findings', 'questions', 'brief', 'scope', 'impact'];
+const TABS: WorkspaceTab[] = [
+  'findings',
+  'questions',
+  'brief',
+  'scope',
+  'impact',
+  'traceability',
+];
 
 function truncateSnippet(text: string, maxLen = 58): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
@@ -58,6 +73,7 @@ export default function WorkspaceHeader({
   resolvedCategoryCount,
   pendingScopeChangeCount = 0,
   acceptedScopeChangeCount = 0,
+  traceabilityGapCount = 0,
   hasUnsavedChanges,
   savedDraftAt,
   autosaveStatus = 'idle',
@@ -269,7 +285,7 @@ export default function WorkspaceHeader({
             <div
               role="tablist"
               aria-label="Workspace sections"
-              className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 sm:gap-2"
+              className="grid grid-cols-2 sm:grid-cols-3 lg:inline-flex items-stretch gap-1 sm:gap-1.5"
             >
               <button
                 type="button"
@@ -280,7 +296,7 @@ export default function WorkspaceHeader({
                 title="Inspect verified quotes, unclear wording, and missing decisions"
                 onClick={() => onSelectTab('findings')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'findings')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'findings'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -304,7 +320,7 @@ export default function WorkspaceHeader({
                 title="Review and confirm client answers to unresolved questions"
                 onClick={() => onSelectTab('questions')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'questions')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'questions'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -316,7 +332,7 @@ export default function WorkspaceHeader({
                   <span className="font-mono text-[11px] sm:text-xs text-umber">
                     &middot; {openQuestionCount}
                     <span className="hidden sm:inline"> open</span>
-                    <span className="hidden md:inline"> ({questionCount})</span>
+                    <span className="hidden xl:inline"> ({questionCount})</span>
                   </span>
                 </span>
               </button>
@@ -331,7 +347,7 @@ export default function WorkspaceHeader({
                 title="Edit brief fields, track deliverables, inspect versions, and export PDF"
                 onClick={() => onSelectTab('brief')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'brief')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'brief'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -352,7 +368,7 @@ export default function WorkspaceHeader({
                 title="Compare a new client follow-up message against your established scope"
                 onClick={() => onSelectTab('scope')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'scope')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'scope'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -380,7 +396,7 @@ export default function WorkspaceHeader({
                 title="Assess effort, budget, and timeline impact of accepted changes and track client approval"
                 onClick={() => onSelectTab('impact')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'impact')}
-                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
                   activeTab === 'impact'
                     ? 'border-terracotta bg-cream text-plum font-semibold'
                     : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
@@ -393,6 +409,34 @@ export default function WorkspaceHeader({
                   {acceptedScopeChangeCount > 0 && (
                     <span className="font-mono text-[11px] sm:text-xs text-plum ml-1">
                       &middot; {acceptedScopeChangeCount}
+                    </span>
+                  )}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                id="tab-traceability"
+                aria-selected={activeTab === 'traceability'}
+                aria-controls="panel-traceability"
+                aria-label="Requirement Traceability"
+                title="Trace requirements from original client evidence to brief sections, deliverables, and scope changes"
+                onClick={() => onSelectTab('traceability')}
+                onKeyDown={(e) => handleTabKeyDown(e, 'traceability')}
+                className={`flex items-center justify-center lg:justify-start gap-1.5 px-2.5 sm:px-3.5 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                  activeTab === 'traceability'
+                    ? 'border-terracotta bg-cream text-plum font-semibold'
+                    : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
+                }`}
+              >
+                <ListChecks className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span className="truncate">
+                  <span className="sm:hidden">Traceability</span>
+                  <span className="hidden sm:inline">Requirement Traceability</span>
+                  {traceabilityGapCount > 0 && (
+                    <span className="font-mono text-[11px] sm:text-xs text-umber ml-1">
+                      &middot; {traceabilityGapCount}
                     </span>
                   )}
                 </span>

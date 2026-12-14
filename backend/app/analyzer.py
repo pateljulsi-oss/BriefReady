@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+import contextlib
 from dataclasses import dataclass
 import json
 import logging
@@ -14,6 +15,8 @@ from app.config import settings
 from app.schemas import ALL_CATEGORIES, LLMExtractionItem, LLMExtractionResponse
 
 logger = logging.getLogger("briefready")
+
+_VALID_MODEL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 FREE_TIER_MODEL_FALLBACKS = [
     "gemini-3.5-flash-lite",
@@ -38,12 +41,30 @@ LOW_THINKING_MODELS = {
 }
 
 _shared_client: httpx.AsyncClient | None = None
+_shared_client_loop: asyncio.AbstractEventLoop | None = None
 
 
 def get_http_client() -> httpx.AsyncClient:
-    """Reuse a persistent HTTP keep-alive pool to avoid repeated TLS handshakes."""
-    global _shared_client
-    if _shared_client is None or _shared_client.is_closed:
+    """Reuse a persistent HTTP keep-alive pool bound safely to the active event loop."""
+    global _shared_client, _shared_client_loop
+
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    needs_new_client = (
+        _shared_client is None
+        or _shared_client.is_closed
+        or (_shared_client_loop is not None and _shared_client_loop.is_closed())
+        or (
+            current_loop is not None
+            and _shared_client_loop is not None
+            and _shared_client_loop is not current_loop
+        )
+    )
+
+    if needs_new_client:
         per_model_read_timeout = min(settings.llm_timeout_seconds, 10.0)
         _shared_client = httpx.AsyncClient(
             timeout=httpx.Timeout(
@@ -54,14 +75,19 @@ def get_http_client() -> httpx.AsyncClient:
             ),
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
+        _shared_client_loop = current_loop
+
+    assert _shared_client is not None
     return _shared_client
 
 
 async def close_http_client() -> None:
-    global _shared_client
+    global _shared_client, _shared_client_loop
     if _shared_client is not None and not _shared_client.is_closed:
-        await _shared_client.aclose()
-        _shared_client = None
+        with contextlib.suppress(Exception):
+            await _shared_client.aclose()
+    _shared_client = None
+    _shared_client_loop = None
 
 
 class AnalysisProviderError(Exception):
@@ -189,15 +215,50 @@ def _thinking_config_for_model(model_name: str) -> dict[str, object] | None:
     return None
 
 
+def _extract_candidate_text(data: object) -> str:
+    if not isinstance(data, dict):
+        raise ValueError("LLM returned a non-object JSON payload.")
+
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("LLM returned no candidates.")
+
+    first_candidate = candidates[0]
+    if not isinstance(first_candidate, dict):
+        raise ValueError("LLM returned a malformed candidate entry.")
+
+    content = first_candidate.get("content")
+    if not isinstance(content, dict):
+        raise ValueError("LLM candidate contained no content object.")
+
+    parts = content.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("LLM candidate contained no parts.")
+
+    first_part = parts[0]
+    if not isinstance(first_part, dict):
+        raise ValueError("LLM candidate part was malformed.")
+
+    raw_text = first_part.get("text")
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise ValueError("LLM candidate contained no text output.")
+
+    return raw_text
+
+
 async def _call_gemini_for_model(
     model_name: str,
     normalized_text: str,
     retry_error: str | None = None,
     timeout_seconds: float | None = None,
 ) -> str:
+    clean_model = model_name.strip()
+    if not _VALID_MODEL_NAME_PATTERN.fullmatch(clean_model):
+        raise AnalysisProviderError("Invalid Gemini model configuration.", status_code=500)
+
     endpoint = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model_name}:generateContent"
+        f"{clean_model}:generateContent"
     )
     headers = {
         "Content-Type": "application/json",
@@ -207,7 +268,7 @@ async def _call_gemini_for_model(
         "responseMimeType": "application/json",
         "responseSchema": GEMINI_RESPONSE_SCHEMA,
     }
-    thinking_cfg = _thinking_config_for_model(model_name)
+    thinking_cfg = _thinking_config_for_model(clean_model)
     if thinking_cfg is not None:
         gen_config["thinkingConfig"] = thinking_cfg
 
@@ -238,15 +299,7 @@ async def _call_gemini_for_model(
     )
     response.raise_for_status()
     data = response.json()
-
-    candidates = data.get("candidates") or []
-    if not candidates:
-        raise ValueError("LLM returned no candidates.")
-
-    parts = candidates[0].get("content", {}).get("parts") or []
-    if not parts or "text" not in parts[0]:
-        raise ValueError("LLM candidate contained no text output.")
-    return str(parts[0]["text"])
+    return _extract_candidate_text(data)
 
 
 async def _call_gemini(
@@ -382,7 +435,6 @@ async def extract_candidate_items(
     last_http_status: int | None = None
 
     for model_idx, model_name in enumerate(model_candidates):
-        # Allow 1 schema-retry on primary model, and 1 clean attempt on each fallback model
         max_attempts_for_model = 2 if model_idx == 0 else 1
         last_error: str | None = None
 
@@ -455,12 +507,14 @@ async def extract_candidate_items(
             except asyncio.CancelledError:
                 logger.info("Extraction task cancelled.")
                 raise
+            except AnalysisProviderError:
+                raise
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
                 if parse_start is not None:
                     total_parse_ms += int((time.perf_counter() - parse_start) * 1000)
                 else:
                     total_api_ms += int((time.perf_counter() - api_start) * 1000)
-                last_error = str(exc)
+                last_error = str(exc)[:300]
                 last_failure_kind = "invalid_json"
                 logger.warning(
                     "LLM validation failed on %s attempt %d", model_name, attempt + 1
@@ -492,15 +546,15 @@ async def extract_candidate_items(
                         status_code=502,
                     ) from exc
                 if (
-                    status in (404, 429, 503)
+                    status in (404, 429, 500, 502, 503, 504)
                     and model_idx < len(model_candidates) - 1
                     and (budget_deadline - time.monotonic()) > 2.0
                 ):
                     await asyncio.sleep(0.1)
                     break
                 hint = (
-                    " Gemini's free-tier servers are currently busy—wait a few seconds and retry."
-                    if status in (429, 503)
+                    " Gemini's servers are currently busy—wait a few seconds and retry."
+                    if status in (429, 500, 502, 503, 504)
                     else f" Model {model_name} was not found for your API key."
                 )
                 raise AnalysisProviderError(
@@ -509,14 +563,13 @@ async def extract_candidate_items(
                 ) from exc
             except httpx.HTTPError as exc:
                 total_api_ms += int((time.perf_counter() - api_start) * 1000)
-                logger.warning("Network error reaching LLM API")
+                logger.warning("Network error reaching LLM API (%s)", type(exc).__name__)
                 raise AnalysisProviderError(
                     "Could not reach the Gemini AI API over the network. Check your internet connection "
                     "and try again—your input has been preserved.",
                     status_code=502,
                 ) from exc
 
-        # Pause briefly before trying the next fallback model if invalid JSON exhausted attempts here
         if (
             model_idx < len(model_candidates) - 1
             and last_failure_kind == "invalid_json"
