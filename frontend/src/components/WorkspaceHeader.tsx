@@ -5,16 +5,17 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileSearch,
+  GitBranch,
   HelpCircle,
-  Home,
   Loader2,
   RotateCcw,
   Save,
+  ShieldCheck,
 } from 'lucide-react';
 import type { AnalyzeResponse } from '../types/analysis';
 import BriefReadyBrand from './BriefReadyMark';
 
-export type WorkspaceTab = 'findings' | 'questions' | 'brief';
+export type WorkspaceTab = 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
 export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 interface WorkspaceHeaderProps {
@@ -26,6 +27,8 @@ interface WorkspaceHeaderProps {
   questionCount: number;
   openQuestionCount: number;
   resolvedCategoryCount: number;
+  pendingScopeChangeCount?: number;
+  acceptedScopeChangeCount?: number;
   hasUnsavedChanges: boolean;
   savedDraftAt: string | null;
   autosaveStatus?: AutosaveStatus;
@@ -36,7 +39,7 @@ interface WorkspaceHeaderProps {
   onSelectTab: (tab: WorkspaceTab) => void;
 }
 
-const TABS: WorkspaceTab[] = ['findings', 'questions', 'brief'];
+const TABS: WorkspaceTab[] = ['findings', 'questions', 'brief', 'scope', 'impact'];
 
 function truncateSnippet(text: string, maxLen = 58): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
@@ -53,6 +56,8 @@ export default function WorkspaceHeader({
   questionCount,
   openQuestionCount,
   resolvedCategoryCount,
+  pendingScopeChangeCount = 0,
+  acceptedScopeChangeCount = 0,
   hasUnsavedChanges,
   savedDraftAt,
   autosaveStatus = 'idle',
@@ -194,7 +199,6 @@ export default function WorkspaceHeader({
             onClick={onGoHome}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-md border border-umber/25 bg-parchment/50 hover:bg-parchment text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
           >
-            <Home className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
             <span>Home</span>
           </button>
         </div>
@@ -265,7 +269,7 @@ export default function WorkspaceHeader({
             <div
               role="tablist"
               aria-label="Workspace sections"
-              className="grid grid-cols-3 sm:inline-flex items-stretch gap-1 sm:gap-2"
+              className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 sm:gap-2"
             >
               <button
                 type="button"
@@ -336,6 +340,62 @@ export default function WorkspaceHeader({
                 <ClipboardCheck className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
                 <span className="sm:hidden">Brief</span>
                 <span className="hidden sm:inline">Brief &amp; Checklist</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                id="tab-scope"
+                aria-selected={activeTab === 'scope'}
+                aria-controls="panel-scope"
+                aria-label="Scope Changes"
+                title="Compare a new client follow-up message against your established scope"
+                onClick={() => onSelectTab('scope')}
+                onKeyDown={(e) => handleTabKeyDown(e, 'scope')}
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                  activeTab === 'scope'
+                    ? 'border-terracotta bg-cream text-plum font-semibold'
+                    : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
+                }`}
+              >
+                <GitBranch className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span className="truncate">
+                  <span className="sm:hidden">Scope</span>
+                  <span className="hidden sm:inline">Scope Changes</span>
+                  {pendingScopeChangeCount > 0 && (
+                    <span className="font-mono text-[11px] sm:text-xs text-terracotta ml-1">
+                      &middot; {pendingScopeChangeCount}
+                    </span>
+                  )}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                id="tab-impact"
+                aria-selected={activeTab === 'impact'}
+                aria-controls="panel-impact"
+                aria-label="Scope Impact"
+                title="Assess effort, budget, and timeline impact of accepted changes and track client approval"
+                onClick={() => onSelectTab('impact')}
+                onKeyDown={(e) => handleTabKeyDown(e, 'impact')}
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-4 py-2.5 min-h-[44px] text-[11px] sm:text-sm border-b-2 rounded-t-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60 ${
+                  activeTab === 'impact'
+                    ? 'border-terracotta bg-cream text-plum font-semibold'
+                    : 'border-transparent text-charcoal/75 font-medium hover:text-plum hover:bg-cream/50'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span className="truncate">
+                  <span className="sm:hidden">Impact</span>
+                  <span className="hidden sm:inline">Scope Impact</span>
+                  {acceptedScopeChangeCount > 0 && (
+                    <span className="font-mono text-[11px] sm:text-xs text-plum ml-1">
+                      &middot; {acceptedScopeChangeCount}
+                    </span>
+                  )}
+                </span>
               </button>
             </div>
           </div>

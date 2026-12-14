@@ -8,6 +8,7 @@
     color: #282321;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     overflow-x: clip;
+    scroll-padding-top: 5.5rem;
   }
 
   @media (prefers-reduced-motion: no-preference) {
@@ -61,6 +62,27 @@
   background: rgba(64, 38, 59, 0.45);
 }
 
+@keyframes navPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nav-panel-enter {
+  animation: navPanelIn 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-panel-enter {
+    animation: none;
+  }
+}
+
 #nl-badge-frame {
-    display: none !important;
+  display: none !important;
 }

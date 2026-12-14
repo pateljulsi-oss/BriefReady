@@ -130,6 +130,8 @@ SYNONYM_GROUPS: list[set[str]] = [
     {"login", "signin", "auth", "authenticate", "authentication"},
     {"signup", "register", "registration"},
     {"image", "images", "photo", "photos", "picture", "pictures"},
+    {"site", "website", "webpage", "web"},
+    {"home", "homepage"},
     {
         "client",
         "customer",

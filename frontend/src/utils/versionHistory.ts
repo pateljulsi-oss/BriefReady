@@ -1,12 +1,18 @@
 import type {
+  AcceptedScopeChangeRecord,
   ActiveWorkspaceSnapshot,
   AnalyzeResponse,
+  ApprovalHistoryEntry,
+  ApprovalState,
   BriefField,
   BriefVersionSnapshot,
+  ChangeRequestRevision,
   ClarificationQuestion,
   DeliverableItem,
   Finding,
   SavedDraft,
+  ScopeChangeSessionState,
+  ScopeImpactAssessment,
   VersionFieldDiff,
 } from '../types/analysis';
 
@@ -34,6 +40,25 @@ export interface VersionCandidateInput {
   questions: ClarificationQuestion[];
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
+  scopeSession?: ScopeChangeSessionState | null;
+  impactAssessment?: ScopeImpactAssessment | null;
+}
+
+function buildImpactSignature(impact?: ScopeImpactAssessment | null) {
+  if (!impact) return null;
+  return {
+    projectName: impact.projectName.trim(),
+    currency: impact.currency.trim(),
+    originalBudgetInput: impact.originalBudgetInput.trim(),
+    additionalCostInput: impact.additionalCostInput.trim(),
+    effortUnit: impact.effortUnit,
+    originalEffortInput: impact.originalEffortInput.trim(),
+    additionalEffortInput: impact.additionalEffortInput.trim(),
+    originalDeadlineInput: impact.originalDeadlineInput.trim(),
+    revisedDeadlineInput: impact.revisedDeadlineInput.trim(),
+    resourcesOrDependencies: impact.resourcesOrDependencies.trim(),
+    notesAndAssumptions: impact.notesAndAssumptions.trim(),
+  };
 }
 
 export function createProjectId(): string {
@@ -45,6 +70,7 @@ function buildStateFingerprint(input: {
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
   questions: ClarificationQuestion[];
+  impactAssessment?: ScopeImpactAssessment | null;
 }): string {
   const briefSig = input.briefFields.map((f) => ({
     key: f.key,
@@ -67,14 +93,16 @@ function buildStateFingerprint(input: {
     status: q.clarification_status ?? null,
     parent_question_id: q.parent_question_id ?? null,
   }));
-  return JSON.stringify({ briefSig, delivSig, qSig });
+  const impactSig = buildImpactSignature(input.impactAssessment);
+  return JSON.stringify({ briefSig, delivSig, qSig, impactSig });
 }
 
 export function computeVersionDiff(
   previous: BriefVersionSnapshot | null,
   nextBriefFields: BriefField[],
   nextDeliverables: DeliverableItem[],
-  nextQuestions: ClarificationQuestion[]
+  nextQuestions: ClarificationQuestion[],
+  nextImpactAssessment?: ScopeImpactAssessment | null
 ): VersionFieldDiff[] {
   if (!previous) return [];
 
@@ -127,6 +155,29 @@ export function computeVersionDiff(
     });
   }
 
+  const prevImpact = buildImpactSignature(previous.impactAssessment);
+  const nextImpact = buildImpactSignature(nextImpactAssessment);
+  if (prevImpact || nextImpact) {
+    const impactFields: { key: keyof NonNullable<typeof nextImpact>; label: string }[] = [
+      { key: 'originalBudgetInput', label: 'Impact: Original budget' },
+      { key: 'additionalCostInput', label: 'Impact: Additional cost' },
+      { key: 'originalEffortInput', label: 'Impact: Original effort' },
+      { key: 'additionalEffortInput', label: 'Impact: Additional effort' },
+      { key: 'revisedDeadlineInput', label: 'Impact: Revised deadline' },
+    ];
+    for (const item of impactFields) {
+      const beforeVal = (prevImpact?.[item.key] as string) || 'Not provided';
+      const afterVal = (nextImpact?.[item.key] as string) || 'Not provided';
+      if (beforeVal !== afterVal) {
+        diffs.push({
+          label: item.label,
+          before: beforeVal,
+          after: afterVal,
+        });
+      }
+    }
+  }
+
   return diffs;
 }
 
@@ -134,7 +185,6 @@ export function recordMeaningfulVersion(
   existing: BriefVersionSnapshot[],
   candidate: VersionCandidateInput
 ): { versions: BriefVersionSnapshot[]; created: boolean } {
-  // Isolate strictly to snapshots belonging to the same projectId
   const sameProjectVersions = existing.filter(
     (v) => !v.projectId || v.projectId === candidate.projectId
   );
@@ -162,7 +212,8 @@ export function recordMeaningfulVersion(
           latest,
           candidate.briefFields,
           candidate.deliverables,
-          candidate.questions
+          candidate.questions,
+          candidate.impactAssessment
         )
       : [];
 
@@ -183,6 +234,14 @@ export function recordMeaningfulVersion(
     questions: JSON.parse(JSON.stringify(candidate.questions)) as ClarificationQuestion[],
     briefFields: JSON.parse(JSON.stringify(candidate.briefFields)) as BriefField[],
     deliverables: JSON.parse(JSON.stringify(candidate.deliverables)) as DeliverableItem[],
+    scopeSession: candidate.scopeSession
+      ? (JSON.parse(JSON.stringify(candidate.scopeSession)) as ScopeChangeSessionState)
+      : null,
+    impactAssessment: candidate.impactAssessment
+      ? (JSON.parse(
+          JSON.stringify(candidate.impactAssessment)
+        ) as ScopeImpactAssessment)
+      : null,
   };
 
   const nextList = [...sameProjectVersions, snapshot].slice(-MAX_STORED_VERSIONS);
@@ -209,6 +268,121 @@ function isValidAnalysisShape(value: unknown): value is AnalyzeResponse {
   );
 }
 
+function hydrateAcceptedChanges(raw: unknown): AcceptedScopeChangeRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is AcceptedScopeChangeRecord =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          typeof item.recordId === 'string' &&
+          typeof item.sourceMessage === 'string' &&
+          item.reviewStatus === 'accepted' &&
+          item.change &&
+          typeof item.change === 'object'
+      )
+  );
+}
+
+function hydrateScopeSession(raw: unknown): ScopeChangeSessionState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const s = raw as Partial<ScopeChangeSessionState>;
+  return {
+    newMessage: typeof s.newMessage === 'string' ? s.newMessage : '',
+    result:
+      s.result && typeof s.result === 'object' && Array.isArray(s.result.changes)
+        ? s.result
+        : null,
+    reviewDecisions:
+      s.reviewDecisions &&
+      typeof s.reviewDecisions === 'object' &&
+      !Array.isArray(s.reviewDecisions)
+        ? s.reviewDecisions
+        : {},
+    supersededBaselineIds: Array.isArray(s.supersededBaselineIds)
+      ? s.supersededBaselineIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    acceptedChanges: hydrateAcceptedChanges(s.acceptedChanges),
+    lastComparedAt: typeof s.lastComparedAt === 'string' ? s.lastComparedAt : null,
+  };
+}
+
+function hydrateImpactAssessment(raw: unknown): ScopeImpactAssessment | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const a = raw as Partial<ScopeImpactAssessment>;
+  return {
+    projectName: typeof a.projectName === 'string' ? a.projectName : '',
+    currency: typeof a.currency === 'string' ? a.currency : '',
+    originalBudgetInput:
+      typeof a.originalBudgetInput === 'string' ? a.originalBudgetInput : '',
+    additionalCostInput:
+      typeof a.additionalCostInput === 'string' ? a.additionalCostInput : '',
+    effortUnit: a.effortUnit === 'hours' ? 'hours' : 'working_days',
+    originalEffortInput:
+      typeof a.originalEffortInput === 'string' ? a.originalEffortInput : '',
+    additionalEffortInput:
+      typeof a.additionalEffortInput === 'string' ? a.additionalEffortInput : '',
+    originalDeadlineInput:
+      typeof a.originalDeadlineInput === 'string' ? a.originalDeadlineInput : '',
+    revisedDeadlineInput:
+      typeof a.revisedDeadlineInput === 'string' ? a.revisedDeadlineInput : '',
+    resourcesOrDependencies:
+      typeof a.resourcesOrDependencies === 'string' ? a.resourcesOrDependencies : '',
+    notesAndAssumptions:
+      typeof a.notesAndAssumptions === 'string' ? a.notesAndAssumptions : '',
+    updatedAt: typeof a.updatedAt === 'string' ? a.updatedAt : null,
+  };
+}
+
+function hydrateApprovalState(raw: unknown): ApprovalState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const st = raw as Partial<ApprovalState>;
+  const validStatuses = new Set([
+    'draft',
+    'awaiting_client_approval',
+    'approved',
+    'rejected',
+    'revision_requested',
+  ]);
+  return {
+    status:
+      typeof st.status === 'string' && validStatuses.has(st.status)
+        ? st.status
+        : 'draft',
+    approvalDate: typeof st.approvalDate === 'string' ? st.approvalDate : '',
+    approvalNotes: typeof st.approvalNotes === 'string' ? st.approvalNotes : '',
+    lastUpdatedAt: typeof st.lastUpdatedAt === 'string' ? st.lastUpdatedAt : null,
+  };
+}
+
+function hydrateApprovalHistory(raw: unknown): ApprovalHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is ApprovalHistoryEntry =>
+      Boolean(item && typeof item === 'object' && typeof item.id === 'string')
+  );
+}
+
+function hydrateChangeRequestVersions(raw: unknown): ChangeRequestRevision[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is ChangeRequestRevision =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          item.document &&
+          typeof item.document === 'object'
+      )
+  );
+}
+
 export function saveActiveWorkspace(
   snapshot: ActiveWorkspaceSnapshot
 ): StorageOperationResult {
@@ -217,7 +391,6 @@ export function saveActiveWorkspace(
     return { ok: true };
   } catch (err) {
     if (isQuotaError(err)) {
-      // Retry once after trimming older version snapshots beyond the latest 3
       try {
         const trimmed: ActiveWorkspaceSnapshot = {
           ...snapshot,
@@ -271,13 +444,18 @@ export function loadActiveWorkspace(): StorageOperationResult<ActiveWorkspaceSna
 
     const hydrated: ActiveWorkspaceSnapshot = {
       schemaVersion: 1,
-      projectId: typeof parsed.projectId === 'string' && parsed.projectId ? parsed.projectId : createProjectId(),
+      projectId:
+        typeof parsed.projectId === 'string' && parsed.projectId
+          ? parsed.projectId
+          : createProjectId(),
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
       view: parsed.view === 'home' || parsed.view === 'workspace' ? parsed.view : 'home',
       activeTab:
         parsed.activeTab === 'findings' ||
         parsed.activeTab === 'questions' ||
-        parsed.activeTab === 'brief'
+        parsed.activeTab === 'brief' ||
+        parsed.activeTab === 'scope' ||
+        parsed.activeTab === 'impact'
           ? parsed.activeTab
           : 'findings',
       requestText: parsed.requestText,
@@ -299,6 +477,11 @@ export function loadActiveWorkspace(): StorageOperationResult<ActiveWorkspaceSna
       deliverables: parsed.deliverables,
       versions: Array.isArray(parsed.versions) ? parsed.versions : [],
       hasUnsavedChanges: Boolean(parsed.hasUnsavedChanges),
+      scopeSession: hydrateScopeSession(parsed.scopeSession),
+      impactAssessment: hydrateImpactAssessment(parsed.impactAssessment),
+      approvalState: hydrateApprovalState(parsed.approvalState),
+      changeRequestVersions: hydrateChangeRequestVersions(parsed.changeRequestVersions),
+      approvalHistory: hydrateApprovalHistory(parsed.approvalHistory),
     };
     return { ok: true, data: hydrated };
   } catch {
@@ -371,7 +554,9 @@ export function loadNamedDraft(): StorageOperationResult<SavedDraft | null> {
       reviewTab:
         parsed.reviewTab === 'findings' ||
         parsed.reviewTab === 'questions' ||
-        parsed.reviewTab === 'brief'
+        parsed.reviewTab === 'brief' ||
+        parsed.reviewTab === 'scope' ||
+        parsed.reviewTab === 'impact'
           ? parsed.reviewTab
           : 'findings',
       requestText: parsed.requestText,
@@ -380,6 +565,11 @@ export function loadNamedDraft(): StorageOperationResult<SavedDraft | null> {
       briefFields: parsed.briefFields,
       deliverables: parsed.deliverables,
       versions: Array.isArray(parsed.versions) ? parsed.versions : [],
+      scopeSession: hydrateScopeSession(parsed.scopeSession),
+      impactAssessment: hydrateImpactAssessment(parsed.impactAssessment),
+      approvalState: hydrateApprovalState(parsed.approvalState),
+      changeRequestVersions: hydrateChangeRequestVersions(parsed.changeRequestVersions),
+      approvalHistory: hydrateApprovalHistory(parsed.approvalHistory),
     };
     return { ok: true, data: hydrated };
   } catch {

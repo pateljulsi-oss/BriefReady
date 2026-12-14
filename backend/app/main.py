@@ -2,6 +2,7 @@ import asyncio
 from collections import defaultdict
 import contextlib
 from contextlib import asynccontextmanager
+from datetime import datetime
 import ipaddress
 import json
 import logging
@@ -22,16 +23,20 @@ from app.checklist import compute_completeness, detect_missing_decisions
 from app.clarify import evaluate_clarification_answer
 from app.config import settings
 from app.evidence import verify_and_build_findings
-from app.pdf_export import generate_brief_pdf
+from app.pdf_export import generate_brief_pdf, generate_change_request_pdf
 from app.questions import generate_questions
 from app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
     BriefExportRequest,
+    ChangeRequestExportRequest,
     ClarifyEvaluateRequest,
     ClarifyEvaluateResponse,
+    ScopeCompareRequest,
+    ScopeCompareResponse,
     StageTimings,
 )
+from app.scope_changes import compare_message_against_scope
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("briefready")
@@ -406,6 +411,28 @@ def evaluate_clarification(
     return evaluate_clarification_answer(payload)
 
 
+@app.post("/scope/compare", response_model=ScopeCompareResponse)
+def compare_scope_changes(
+    payload: ScopeCompareRequest,
+    request: Request,
+) -> ScopeCompareResponse:
+    """
+    Compare a new client follow-up message against established baseline scope items.
+    Returns evidence-grounded additions, changes, conflicts, explicit removals,
+    and items needing human review without modifying existing scope.
+    """
+    _check_rate_limit(_client_ip(request))
+
+    if not payload.baseline_items:
+        raise HTTPException(
+            status_code=400,
+            detail="No confirmed baseline scope is available to compare against. Confirm at least one requirement or decision first.",
+        )
+
+    _validate_and_normalize_input(payload.new_message)
+    return compare_message_against_scope(payload.baseline_items, payload.new_message)
+
+
 @app.post("/export/pdf")
 def export_brief_pdf(
     payload: BriefExportRequest,
@@ -435,5 +462,51 @@ def export_brief_pdf(
         media_type="application/pdf",
         headers={
             "Content-Disposition": 'attachment; filename="briefready-project-brief.pdf"'
+        },
+    )
+
+
+@app.post("/export/change-request/pdf")
+def export_change_request_pdf(
+    payload: ChangeRequestExportRequest,
+    request: Request,
+) -> Response:
+    """
+    Generate and return a Scope Change Request PDF after strict exact-offset evidence
+    validation, deterministic calculation verification, and manual approval checks.
+    """
+    _check_rate_limit(_client_ip(request))
+
+    if not payload.accepted_changes:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one accepted scope change is required to export a Change Request PDF.",
+        )
+
+    if payload.approval_status == "approved":
+        date_str = (payload.approval_date or "").strip()
+        if not date_str:
+            raise HTTPException(
+                status_code=422,
+                detail="Approved change requests require a manual approval_date (YYYY-MM-DD).",
+            )
+        try:
+            datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="approval_date must be a valid calendar date in YYYY-MM-DD format.",
+            ) from exc
+
+    try:
+        pdf_bytes = generate_change_request_pdf(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="briefready-change-request.pdf"'
         },
     )

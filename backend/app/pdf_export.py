@@ -25,8 +25,10 @@ from app.evidence import (
 from app.schemas import (
     ALL_CATEGORIES,
     CATEGORY_LABELS,
+    ApprovalStatus,
     BriefExportRequest,
     BriefField,
+    ChangeRequestExportRequest,
     ClarificationQuestion,
     ClarificationStatus,
     ClarifyEvaluateRequest,
@@ -45,9 +47,21 @@ CHARCOAL = colors.HexColor("#282321")
 BORDER_WARM = colors.HexColor("#D7C7B8")
 MUTED_ROSE = colors.HexColor("#E8C5B7")
 
+APPROVAL_STATUS_DISPLAY: dict[ApprovalStatus, str] = {
+    "draft": "Draft",
+    "awaiting_client_approval": "Awaiting Client Approval",
+    "approved": "Approved (Manual Freelancer Record)",
+    "rejected": "Rejected",
+    "revision_requested": "Revision Requested",
+}
+
 
 class NumberedCanvas(canvas.Canvas):
     """Two-pass canvas adding crisp 'Page X of Y' footers on every page."""
+
+    footer_label = (
+        "BriefReady — Evidence-Based Project Brief (Draft for Client & Developer Review)"
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -73,17 +87,21 @@ class NumberedCanvas(canvas.Canvas):
         self.line(18 * mm, 14 * mm, page_width - 18 * mm, 14 * mm)
         self.setFont("Helvetica", 8)
         self.setFillColor(UMBER)
-        self.drawString(
-            18 * mm,
-            9.5 * mm,
-            "BriefReady — Evidence-Based Project Brief (Draft for Client & Developer Review)",
-        )
+        self.drawString(18 * mm, 9.5 * mm, self.footer_label)
         self.drawRightString(
             page_width - 18 * mm,
             9.5 * mm,
             f"Page {self._pageNumber} of {page_count}",
         )
         self.restoreState()
+
+
+class ChangeRequestCanvas(NumberedCanvas):
+    """Footer variant for Scope Change Request PDF exports."""
+
+    footer_label = (
+        "BriefReady — Scope Change Request (Generated for Review; Not Automatically Client-Approved)"
+    )
 
 
 def _safe_text(value: str | None) -> str:
@@ -139,7 +157,6 @@ def _revalidate_questions(
     q_by_id = {q.id: q for q in raw_questions}
     notes: list[str] = []
 
-    # Pass 1: evaluate individual answers for questions the client marked confirmed
     provisional_answers: dict[str, str] = {}
     for q in raw_questions:
         client_claimed_confirmed = (
@@ -153,7 +170,6 @@ def _revalidate_questions(
         if eval_res.can_confirm and q.answer.strip():
             provisional_answers[q.id] = q.answer.strip()
 
-    # Pass 2: re-evaluate with peer confirmed answers to catch cross-question conflicts
     pass2_valid_ids: set[str] = set()
     eval_cache: dict[str, object] = {}
     for q in raw_questions:
@@ -169,7 +185,6 @@ def _revalidate_questions(
         if eval_res.can_confirm and q.answer.strip():
             pass2_valid_ids.add(q.id)
 
-    # Ensure parent questions cannot remain confirmed if any child follow-up failed validation
     final_valid_ids = set(pass2_valid_ids)
     for q in raw_questions:
         if q.id not in final_valid_ids:
@@ -188,7 +203,6 @@ def _revalidate_questions(
         )
 
         if not client_claimed_confirmed:
-            # Never auto-promote an unconfirmed note during PDF export
             q_copy.resolved = False
             if q_copy.clarification_status == "decision_confirmed":
                 q_copy.clarification_status = (
@@ -246,11 +260,6 @@ def _value_matches_verified_sources(
     valid_q_answers: dict[str, str],
     field_key: str,
 ) -> tuple[bool, str]:
-    """
-    Verify that a non-user-edited BriefField's value matches the verified findings
-    and/or verified clarification answers (never trusting arbitrary client text).
-    Returns (is_grounded, canonical_verified_value).
-    """
     supplied_norm = " ".join(supplied_value.strip().split())
 
     if field_key == "confirmed_requirements":
@@ -292,11 +301,6 @@ def _compute_revalidated_unresolved_categories(
     questions: list[ClarificationQuestion],
     valid_confirmed_q_ids: set[str],
 ) -> tuple[list[str], int, int]:
-    """
-    Deterministically compute settled vs. unresolved decision categories across the
-    backend's fixed 9 checklist categories. Never trusts client-supplied counts.
-    Returns (unresolved_category_labels, resolved_category_count, open_question_count).
-    """
     unresolved_labels: list[str] = []
     resolved_count = 0
 
@@ -338,14 +342,9 @@ def revalidate_export_payload(
 ) -> tuple[BriefExportRequest, list[str]]:
     """
     Server-side trust boundary for PDF export:
-    - Re-verifies every client-supplied Confirmed finding against `original_request`
-      (quotes, offsets, vague wording, claim support, and internal contradictions).
-    - Independently re-evaluates every ClarificationQuestion via `clarify.py` instead
-      of trusting client-supplied `resolved` / `decision_confirmed` flags.
-    - Always calculates `resolved_count` and `total_count` on the backend across the
-      9 defined categories (never accepting client-supplied summary counts).
-    - Ensures BriefFields, Unclear/Missing user-resolution badges, and Deliverables
-      cannot display unverified or tampered text as client-confirmed facts.
+    - Re-verifies every client-supplied Confirmed finding against `original_request`.
+    - Independently re-evaluates every ClarificationQuestion via `clarify.py`.
+    - Always calculates `resolved_count` and `total_count` on the backend across the 9 categories.
     """
     raw_text = payload.original_request
     vague_hits, _ = detect_vague_terms(raw_text)
@@ -374,7 +373,6 @@ def revalidate_export_payload(
             )
             continue
 
-        # Always overwrite client-supplied offsets/flags with freshly calculated values
         finding.evidence = fresh_span
 
         quote_lower = fresh_span.quote.strip().lower()
@@ -438,7 +436,6 @@ def revalidate_export_payload(
         finding.downgraded = False
         revalidated_confirmed.append(finding)
 
-    # Check internal contradictions across remaining Confirmed items
     revalidated_confirmed, contradicted_items, contradiction_count = (
         _flag_internal_contradictions(revalidated_confirmed)
     )
@@ -451,7 +448,6 @@ def revalidate_export_payload(
             f"{contradiction_count} conflicting Confirmed item(s) downgraded during PDF revalidation."
         )
 
-    # Revalidate quotes on supplied Unclear items so fake quotes never appear
     for u_item in payload.unclear:
         u_copy = u_item.model_copy(deep=True)
         if u_copy.evidence and u_copy.evidence.quote:
@@ -468,7 +464,6 @@ def revalidate_export_payload(
 
     revalidated_missing = [m.model_copy(deep=True) for m in payload.missing]
 
-    # Independently revalidate every ClarificationQuestion
     (
         revalidated_questions,
         valid_confirmed_q_ids,
@@ -477,7 +472,6 @@ def revalidate_export_payload(
     ) = _revalidate_questions(payload.questions, revalidated_confirmed)
     downgraded_notes.extend(q_notes)
 
-    # Revalidate `resolved_by_user` on Unclear and Missing items against verified questions
     for gap_item in revalidated_unclear + revalidated_missing:
         if not gap_item.resolved_by_user:
             continue
@@ -509,13 +503,11 @@ def revalidate_export_payload(
         )
     )
 
-    # Sanitize brief fields against revalidated Confirmed IDs & revalidated Questions
     sanitized_brief: list[BriefField] = []
     for field in payload.brief_fields:
         f_copy = field.model_copy(deep=True)
 
         if f_copy.edited_by_user:
-            # Preserve user proposal text, never allowing it to pose as a client quote
             f_copy.source_finding_ids = []
             f_copy.answered_by_question_id = None
             sanitized_brief.append(f_copy)
@@ -570,7 +562,6 @@ def revalidate_export_payload(
                 sanitized_brief.append(f_copy)
                 continue
 
-            # Supplied answered_by_question_id failed validation
             if candidate_q_ids or surviving_objs:
                 _, canonical = _value_matches_verified_sources(
                     "",
@@ -621,7 +612,6 @@ def revalidate_export_payload(
 
         sanitized_brief.append(f_copy)
 
-    # Sanitize deliverables against revalidated Confirmed IDs & revalidated Questions
     sanitized_deliverables: list[DeliverableItem] = []
     for d in payload.deliverables:
         d_copy = d.model_copy(deep=True)
@@ -642,7 +632,6 @@ def revalidate_export_payload(
                 d_copy.completed = False
         sanitized_deliverables.append(d_copy)
 
-    # Always calculate summary counts exclusively on the backend across the 9 categories
     backend_total_count = len(ALL_CATEGORIES)
     backend_resolved_count = min(settled_cat_count, backend_total_count)
 
@@ -737,7 +726,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
     story: list = []
     usable_width = A4[0] - 36 * mm
 
-    # 1. Header Banner
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     version_tag = f" | Version: {payload.version_label}" if payload.version_label else ""
     banner_data = [
@@ -770,7 +758,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
     story.append(banner_table)
     story.append(Spacer(1, 8))
 
-    # Optional PDF Server Revalidation Alert
     if downgraded_notes:
         notice_lines = [
             "<b>Server Evidence Revalidation Notice:</b> The following item(s) failed backend "
@@ -797,7 +784,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         story.append(notice_box)
         story.append(Spacer(1, 6))
 
-    # 2. Original Client Request
     story.append(Paragraph("1. Original Client Request (Source of Truth)", style_h2))
     req_box = Table(
         [[Paragraph(_safe_text(payload.original_request), style_body)]],
@@ -819,7 +805,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
     story.append(req_box)
     story.append(Spacer(1, 6))
 
-    # 3. Project Brief Summary Table
     story.append(Paragraph("2. Project Brief Summary", style_h2))
     brief_rows = [
         [
@@ -881,7 +866,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
     story.append(brief_table)
     story.append(Spacer(1, 6))
 
-    # 4. Confirmed Requirements & Evidence References
     story.append(Paragraph("3. Confirmed Requirements &amp; Verbatim Evidence", style_h2))
     if not payload.confirmed:
         story.append(
@@ -942,7 +926,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         )
         story.append(conf_table)
 
-    # 5. Unclear Items & Missing Decisions
     story.append(Paragraph("4. Unclear Wording &amp; Missing Decisions", style_h2))
     gap_items = payload.unclear + payload.missing
     if not gap_items:
@@ -1012,7 +995,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         )
         story.append(gap_table)
 
-    # 6. Clarification Outcomes & Open Questions
     story.append(Paragraph("5. Clarification Outcomes &amp; Client Questions", style_h2))
     if not payload.questions:
         story.append(Paragraph("No clarification questions recorded.", style_muted))
@@ -1070,7 +1052,6 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         )
         story.append(q_table)
 
-    # 7. Deliverables Checklist
     story.append(Paragraph("6. Deliverables Checklist", style_h2))
     if not payload.deliverables:
         story.append(Paragraph("No deliverables recorded yet.", style_muted))
@@ -1129,4 +1110,589 @@ def generate_brief_pdf(raw_payload: BriefExportRequest) -> bytes:
         story.append(d_table)
 
     doc.build(story, canvasmaker=NumberedCanvas)
+    return buffer.getvalue()
+
+
+# --- Scope Change Request PDF Export ---
+
+
+def _format_decimal_for_pdf(amount: float, keep_fraction_cents: bool = True) -> str:
+    minor = round(amount * 100)
+    if minor % 100 == 0:
+        return f"{minor // 100:,}"
+    if keep_fraction_cents:
+        return f"{minor / 100:,.2f}"
+    return f"{round(minor / 100, 2):,g}"
+
+
+def _format_currency_for_pdf(amount: float, currency: str) -> str:
+    clean_cur = currency.strip()
+    num_str = _format_decimal_for_pdf(amount, keep_fraction_cents=True)
+    if not clean_cur:
+        return f"{num_str} (currency not specified)"
+    if clean_cur in ("₹", "$", "€", "£"):
+        return f"{clean_cur}{num_str}"
+    return f"{clean_cur} {num_str}"
+
+
+def revalidate_change_request_payload(
+    raw_payload: ChangeRequestExportRequest,
+) -> ChangeRequestExportRequest:
+    """
+    Deterministically validate exact source-offset evidence for every accepted change,
+    enforce impact calculation provenance, and enforce non-auto-approval notices.
+    Raises ValueError if any accepted change evidence is missing, unaccepted, or mismatched.
+    """
+    payload = raw_payload.model_copy(deep=True)
+    currency = payload.currency.strip()
+
+    for ch in payload.accepted_changes:
+        if ch.review_status != "accepted":
+            raise ValueError(
+                f"Change {ch.id} has review_status '{ch.review_status}'; only accepted changes may be exported."
+            )
+        if ch.change_type == "needs_review":
+            raise ValueError(
+                f"Change {ch.id} is marked needs_review and cannot enter accepted scope."
+            )
+        if not ch.evidence_quote.strip():
+            raise ValueError(f"Change {ch.id} has an empty evidence quote.")
+        if ch.evidence_start < 0 or ch.evidence_start >= ch.evidence_end:
+            raise ValueError(f"Change {ch.id} has invalid evidence offsets.")
+        if ch.evidence_end > len(ch.source_message):
+            raise ValueError(
+                f"Change {ch.id} offsets ({ch.evidence_start}-{ch.evidence_end}) exceed source_message length."
+            )
+        if ch.source_message[ch.evidence_start : ch.evidence_end] != ch.evidence_quote:
+            raise ValueError(
+                f"Change {ch.id} evidence_quote does not exactly match source_message at [{ch.evidence_start}:{ch.evidence_end}]."
+            )
+
+    if payload.original_budget_amount is not None:
+        payload.original_budget.formatted_value = _format_currency_for_pdf(
+            payload.original_budget_amount, currency
+        )
+        payload.original_budget.source = "user_entered"
+        payload.original_budget.source_label = "Entered by freelancer"
+    else:
+        payload.original_budget.formatted_value = "Not provided"
+        payload.original_budget.source = "not_provided"
+        payload.original_budget.source_label = "Not provided"
+
+    if payload.additional_cost_amount is not None:
+        payload.additional_cost.formatted_value = _format_currency_for_pdf(
+            payload.additional_cost_amount, currency
+        )
+        payload.additional_cost.source = "user_entered"
+        payload.additional_cost.source_label = "Entered by freelancer"
+    else:
+        payload.additional_cost.formatted_value = "Not provided"
+        payload.additional_cost.source = "not_provided"
+        payload.additional_cost.source_label = "Not provided"
+
+    if (
+        payload.original_budget_amount is not None
+        and payload.additional_cost_amount is not None
+    ):
+        revised_cents = round(payload.original_budget_amount * 100) + round(
+            payload.additional_cost_amount * 100
+        )
+        payload.revised_budget.formatted_value = _format_currency_for_pdf(
+            revised_cents / 100, currency
+        )
+        payload.revised_budget.source = "system_calculated"
+        payload.revised_budget.source_label = "System-calculated (Original + Additional)"
+    else:
+        payload.revised_budget.formatted_value = "Not provided"
+        payload.revised_budget.source = "not_provided"
+        payload.revised_budget.source_label = (
+            "Not provided (requires both original budget and additional cost)"
+        )
+
+    combined_effort_text = (
+        f"{payload.original_effort.formatted_value} {payload.additional_effort.formatted_value}"
+    ).lower()
+    is_hours = "hour" in combined_effort_text
+
+    def _fmt_effort(val: float) -> str:
+        num_str = _format_decimal_for_pdf(val, keep_fraction_cents=False)
+        if is_hours:
+            unit = "hour" if val == 1 else "hours"
+        else:
+            unit = "working day" if val == 1 else "working days"
+        return f"{num_str} {unit}"
+
+    if payload.original_effort_amount is not None:
+        payload.original_effort.formatted_value = _fmt_effort(
+            payload.original_effort_amount
+        )
+        payload.original_effort.source = "user_entered"
+        payload.original_effort.source_label = "Entered by freelancer"
+    else:
+        payload.original_effort.formatted_value = "Not provided"
+        payload.original_effort.source = "not_provided"
+        payload.original_effort.source_label = "Not provided"
+
+    if payload.additional_effort_amount is not None:
+        payload.additional_effort.formatted_value = _fmt_effort(
+            payload.additional_effort_amount
+        )
+        payload.additional_effort.source = "user_entered"
+        payload.additional_effort.source_label = "Entered by freelancer"
+    else:
+        payload.additional_effort.formatted_value = "Not provided"
+        payload.additional_effort.source = "not_provided"
+        payload.additional_effort.source_label = "Not provided"
+
+    if (
+        payload.original_effort_amount is not None
+        and payload.additional_effort_amount is not None
+    ):
+        revised_effort_minor = round(payload.original_effort_amount * 100) + round(
+            payload.additional_effort_amount * 100
+        )
+        payload.revised_effort.formatted_value = _fmt_effort(
+            revised_effort_minor / 100
+        )
+        payload.revised_effort.source = "system_calculated"
+        payload.revised_effort.source_label = "System-calculated (Original + Additional)"
+    else:
+        payload.revised_effort.formatted_value = "Not provided"
+        payload.revised_effort.source = "not_provided"
+        payload.revised_effort.source_label = (
+            "Not provided (requires both original effort and additional effort)"
+        )
+
+    if payload.approval_status == "approved":
+        payload.approval_notice = (
+            "Manually recorded as Approved by freelancer based on client confirmation "
+            "(non-legally-binding record; no electronic signature)."
+        )
+    else:
+        status_label = APPROVAL_STATUS_DISPLAY[payload.approval_status]
+        payload.approval_notice = (
+            f"Status: {status_label} — Generating or exporting this document "
+            "does NOT constitute client approval."
+        )
+
+    return payload
+
+
+def generate_change_request_pdf(raw_payload: ChangeRequestExportRequest) -> bytes:
+    """Build a structured Scope Change Request PDF reusing BriefReady's ReportLab theme."""
+    payload = revalidate_change_request_payload(raw_payload)
+
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=18 * mm,
+        rightMargin=18 * mm,
+        topMargin=16 * mm,
+        bottomMargin=20 * mm,
+        title="BriefReady Scope Change Request",
+        author="BriefReady",
+    )
+
+    styles = getSampleStyleSheet()
+    style_title = ParagraphStyle(
+        "CRTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=17,
+        leading=21,
+        textColor=CREAM,
+        spaceAfter=3,
+    )
+    style_subtitle = ParagraphStyle(
+        "CRSubtitle",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=13,
+        textColor=MUTED_ROSE,
+    )
+    style_h2 = ParagraphStyle(
+        "CRHeading2",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        leading=15,
+        textColor=PLUM,
+        spaceBefore=10,
+        spaceAfter=5,
+        keepWithNext=True,
+    )
+    style_body = ParagraphStyle(
+        "CRBody",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=13,
+        textColor=CHARCOAL,
+    )
+    style_bold = ParagraphStyle(
+        "CRBold",
+        parent=style_body,
+        fontName="Helvetica-Bold",
+        textColor=PLUM,
+    )
+    style_muted = ParagraphStyle(
+        "CRMuted",
+        parent=style_body,
+        fontName="Helvetica-Oblique",
+        textColor=UMBER,
+    )
+    style_th = ParagraphStyle(
+        "CRTH",
+        parent=style_body,
+        fontName="Helvetica-Bold",
+        fontSize=8.5,
+        textColor=CREAM,
+    )
+
+    story: list = []
+    usable_width = A4[0] - 36 * mm
+    status_display = APPROVAL_STATUS_DISPLAY[payload.approval_status]
+
+    banner_data = [
+        [Paragraph(_safe_text(f"Scope Change Request — {payload.project_name}"), style_title)],
+        [
+            Paragraph(
+                _safe_text(
+                    f"Revision: {payload.version_label} | Created: {payload.created_at} | "
+                    f"Approval Status: {status_display}"
+                ),
+                style_subtitle,
+            )
+        ],
+    ]
+    banner_table = Table(banner_data, colWidths=[usable_width])
+    banner_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), PLUM),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                ("TOPPADDING", (0, 0), (-1, 0), 10),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+                ("TOPPADDING", (0, 1), (-1, 1), 0),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+                ("LINEBELOW", (0, -1), (-1, -1), 2.5, TERRACOTTA),
+            ]
+        )
+    )
+    story.append(banner_table)
+    story.append(Spacer(1, 8))
+
+    notice_bg = (
+        colors.HexColor("#EAF2EC")
+        if payload.approval_status == "approved"
+        else colors.HexColor("#F8E4DC")
+    )
+    notice_border = PLUM if payload.approval_status == "approved" else TERRACOTTA
+    notice_table = Table(
+        [[Paragraph(f"<b>Client Approval Record:</b> {_safe_text(payload.approval_notice)}", style_body)]],
+        colWidths=[usable_width],
+    )
+    notice_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), notice_bg),
+                ("BOX", (0, 0), (-1, -1), 0.75, notice_border),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+            ]
+        )
+    )
+    story.append(notice_table)
+    story.append(Spacer(1, 6))
+
+    story.append(Paragraph("1. Original Approved Scope", style_h2))
+    if not payload.original_scope:
+        story.append(Paragraph("Not provided", style_muted))
+    else:
+        orig_html = "<br/>".join(
+            f"&bull; {_safe_text(item)}" for item in payload.original_scope
+        )
+        orig_box = Table([[Paragraph(orig_html, style_body)]], colWidths=[usable_width])
+        orig_box.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), PARCHMENT),
+                    ("BOX", (0, 0), (-1, -1), 0.75, BORDER_WARM),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 9),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+                    ("TOPPADDING", (0, 0), (-1, -1), 7),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ]
+            )
+        )
+        story.append(orig_box)
+
+    story.append(Paragraph("2. Newly Accepted Scope Changes (Verified Offsets)", style_h2))
+    ch_rows = [
+        [
+            Paragraph("ID", style_th),
+            Paragraph("Type", style_th),
+            Paragraph("Accepted Change &amp; Exact Client Evidence", style_th),
+            Paragraph("Related Baseline", style_th),
+        ]
+    ]
+    for ch in payload.accepted_changes:
+        baseline_ref = ch.related_baseline_title or "New addition"
+        if ch.related_baseline_id:
+            baseline_ref = f"{ch.related_baseline_id}: {baseline_ref}"
+        detail = (
+            f"<b>{_safe_text(ch.title)}</b> ({_safe_text(ch.category_label)})<br/>"
+            f'<i>Quote: &ldquo;{_safe_text(ch.evidence_quote)}&rdquo; '
+            f"(chars {ch.evidence_start}-{ch.evidence_end})</i><br/>"
+            f"Reason: {_safe_text(ch.reason)}"
+        )
+        ch_rows.append(
+            [
+                Paragraph(_safe_text(ch.id), style_bold),
+                Paragraph(_safe_text(ch.change_type.replace("_", " ").title()), style_body),
+                Paragraph(detail, style_body),
+                Paragraph(_safe_text(baseline_ref), style_body),
+            ]
+        )
+    ch_table = Table(
+        ch_rows,
+        colWidths=[
+            usable_width * 0.09,
+            usable_width * 0.16,
+            usable_width * 0.53,
+            usable_width * 0.22,
+        ],
+        repeatRows=1,
+    )
+    ch_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), PLUM),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [CREAM, PARCHMENT]),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(ch_table)
+
+    story.append(Paragraph("3. Original vs. Revised Deliverables", style_h2))
+    orig_deliv_html = (
+        "<br/>".join(f"&bull; {_safe_text(d)}" for d in payload.original_deliverables)
+        if payload.original_deliverables
+        else "<i>Not provided</i>"
+    )
+    rev_deliv_html = (
+        "<br/>".join(f"&bull; {_safe_text(d)}" for d in payload.revised_deliverables)
+        if payload.revised_deliverables
+        else "<i>Not provided</i>"
+    )
+    deliv_table = Table(
+        [
+            [
+                Paragraph("Original Deliverables", style_th),
+                Paragraph("Revised Deliverables", style_th),
+            ],
+            [
+                Paragraph(orig_deliv_html, style_body),
+                Paragraph(rev_deliv_html, style_body),
+            ],
+        ],
+        colWidths=[usable_width * 0.5, usable_width * 0.5],
+        repeatRows=1,
+    )
+    deliv_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), TERRACOTTA),
+                ("BACKGROUND", (0, 1), (-1, 1), CREAM),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(deliv_table)
+
+    story.append(
+        Paragraph("4. Effort, Budget &amp; Timeline Impact (Source-Labeled)", style_h2)
+    )
+    impact_rows = [
+        [
+            Paragraph("Impact Dimension", style_th),
+            Paragraph("Value", style_th),
+            Paragraph("Source / Provenance", style_th),
+        ]
+    ]
+    for m in (
+        payload.original_budget,
+        payload.additional_cost,
+        payload.revised_budget,
+        payload.original_effort,
+        payload.additional_effort,
+        payload.revised_effort,
+    ):
+        val_style = (
+            style_muted
+            if m.source == "not_provided"
+            else (style_bold if m.source == "system_calculated" else style_body)
+        )
+        impact_rows.append(
+            [
+                Paragraph(_safe_text(m.label), style_bold),
+                Paragraph(_safe_text(m.formatted_value), val_style),
+                Paragraph(_safe_text(m.source_label), style_body),
+            ]
+        )
+
+    orig_dl = payload.original_deadline.strip() or "Not provided"
+    rev_dl = payload.revised_deadline.strip() or "Not provided"
+    impact_rows.append(
+        [
+            Paragraph("Original deadline", style_bold),
+            Paragraph(
+                _safe_text(orig_dl),
+                style_muted if orig_dl == "Not provided" else style_body,
+            ),
+            Paragraph(
+                "Entered by freelancer" if orig_dl != "Not provided" else "Not provided",
+                style_body,
+            ),
+        ]
+    )
+    impact_rows.append(
+        [
+            Paragraph("Revised deadline", style_bold),
+            Paragraph(
+                _safe_text(rev_dl),
+                style_muted if rev_dl == "Not provided" else style_bold,
+            ),
+            Paragraph(
+                "Entered by freelancer" if rev_dl != "Not provided" else "Not provided",
+                style_body,
+            ),
+        ]
+    )
+
+    impact_table = Table(
+        impact_rows,
+        colWidths=[usable_width * 0.28, usable_width * 0.34, usable_width * 0.38],
+        repeatRows=1,
+    )
+    impact_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), PLUM),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [CREAM, PARCHMENT]),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(impact_table)
+
+    story.append(
+        Paragraph("5. Dependencies, Assumptions &amp; Open Clarifications", style_h2)
+    )
+    clarify_html = (
+        "<br/>".join(
+            f"&bull; {_safe_text(item)}" for item in payload.items_requiring_clarification
+        )
+        if payload.items_requiring_clarification
+        else "<i>None</i>"
+    )
+    notes_table = Table(
+        [
+            [
+                Paragraph("Additional resources / dependencies", style_bold),
+                Paragraph(
+                    _safe_text(payload.resources_or_dependencies or "Not provided"),
+                    style_body,
+                ),
+            ],
+            [
+                Paragraph("Notes &amp; assumptions", style_bold),
+                Paragraph(
+                    _safe_text(payload.notes_and_assumptions or "Not provided"),
+                    style_body,
+                ),
+            ],
+            [
+                Paragraph("Items still requiring clarification", style_bold),
+                Paragraph(clarify_html, style_body),
+            ],
+        ],
+        colWidths=[usable_width * 0.32, usable_width * 0.68],
+    )
+    notes_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), CREAM),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(notes_table)
+
+    story.append(Paragraph("6. Manual Client Approval Record", style_h2))
+    approval_table = Table(
+        [
+            [
+                Paragraph("Approval status", style_bold),
+                Paragraph(_safe_text(status_display), style_body),
+            ],
+            [
+                Paragraph("Client decision date", style_bold),
+                Paragraph(
+                    _safe_text(payload.approval_date or "Not provided"),
+                    style_body if payload.approval_date else style_muted,
+                ),
+            ],
+            [
+                Paragraph("Approval notes", style_bold),
+                Paragraph(
+                    _safe_text(payload.approval_notes or "Not provided"),
+                    style_body if payload.approval_notes else style_muted,
+                ),
+            ],
+        ],
+        colWidths=[usable_width * 0.32, usable_width * 0.68],
+    )
+    approval_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), PARCHMENT),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_WARM),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(approval_table)
+
+    doc.build(story, canvasmaker=ChangeRequestCanvas)
     return buffer.getvalue()

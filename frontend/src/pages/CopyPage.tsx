@@ -354,203 +354,211 @@ export default function CopyPage({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: Document-Style Editable Project Brief */}
-        <section className="lg:col-span-7 bg-cream border border-umber/25 rounded-xl overflow-hidden shadow-sm">
-          <div className="px-5 sm:px-7 py-5 bg-parchment/60 border-b border-umber/20 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-umber">
-                Project Brief Document &middot; Draft
-                {currentVersionLabel ? ` · ${currentVersionLabel}` : ''}
-              </p>
-              <h1 className="mt-1 text-xl font-semibold text-plum">
-                Scope &amp; Confirmed Requirements
-              </h1>
-              <p className="mt-1 text-xs text-charcoal/75">
-                Edit any field directly (autosaved locally). Unsettled items stay{' '}
-                <strong>&ldquo;To be confirmed&rdquo;</strong> until verified.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isExportingPdf || briefFields.length === 0}
-                onClick={handleDownloadPdf}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber disabled:opacity-50 text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
-              >
-                {isExportingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>{isExportingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={briefFields.length === 0}
-                onClick={handleCopyBrief}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-md border border-plum/25 bg-cream hover:bg-parchment disabled:opacity-50 text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
-              >
-                {copiedKey === 'brief' ? (
-                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>{copiedKey === 'brief' ? 'Copied!' : 'Copy'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={briefFields.length === 0}
-                onClick={() => handleDownloadBrief('md')}
-                title="Download Markdown brief (.md)"
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
-              >
-                <Download className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
-                <span>.md</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={briefFields.length === 0}
-                onClick={() => handleDownloadBrief('txt')}
-                title="Download plain text brief (.txt)"
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
-              >
-                <FileText className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
-                <span>.txt</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="p-5 sm:p-7">
-            {briefFields.length === 0 ? (
-              <div className="py-8 px-4 text-center border border-dashed border-umber/30 rounded-lg space-y-2">
-                <p className="text-sm font-medium text-plum">
-                  No project brief fields available yet.
+        {/* LEFT COLUMN: Editable Project Brief + Version History */}
+        <div className="lg:col-span-7 space-y-6 min-w-0">
+          <section className="bg-cream border border-umber/25 rounded-xl overflow-hidden shadow-sm">
+            <div className="px-5 sm:px-7 py-5 bg-parchment/60 border-b border-umber/20 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-umber">
+                  Project Brief Document &middot; Draft
+                  {currentVersionLabel ? ` · ${currentVersionLabel}` : ''}
                 </p>
-                <p className="text-xs text-charcoal/70">
-                  Run a new analysis or restore a previous snapshot from Version history.
+                <h1 className="mt-1 text-xl font-semibold text-plum">
+                  Scope &amp; Confirmed Requirements
+                </h1>
+                <p className="mt-1 text-xs text-charcoal/75">
+                  Edit any field directly (autosaved locally). Unsettled items stay{' '}
+                  <strong>&ldquo;To be confirmed&rdquo;</strong> until verified.
                 </p>
               </div>
-            ) : (
-              <div className="divide-y divide-umber/15">
-                {briefFields.map((field) => {
-                  const isConfirmedUnedited =
-                    field.is_confirmed &&
-                    !field.edited_by_user &&
-                    !field.answered_by_question_id;
-                  const isEmptyOrUnresolved =
-                    !field.is_confirmed &&
-                    !field.edited_by_user &&
-                    !field.answered_by_question_id;
 
-                  return (
-                    <div
-                      key={field.key}
-                      className={`py-4 pl-3 -ml-3 sm:pl-3.5 sm:-ml-3.5 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3 items-start sm:items-center ${
-                        isEmptyOrUnresolved
-                          ? 'border-dashed border-umber/35'
-                          : 'border-plum/65'
-                      }`}
-                    >
-                      <label
-                        htmlFor={`brief-${field.key}`}
-                        className="sm:col-span-4 text-xs font-semibold text-charcoal"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isExportingPdf || briefFields.length === 0}
+                  onClick={handleDownloadPdf}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-md bg-terracotta hover:bg-umber disabled:opacity-50 text-cream text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                >
+                  {isExportingPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{isExportingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={briefFields.length === 0}
+                  onClick={handleCopyBrief}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-md border border-plum/25 bg-cream hover:bg-parchment disabled:opacity-50 text-plum text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                >
+                  {copiedKey === 'brief' ? (
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedKey === 'brief' ? 'Copied!' : 'Copy'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={briefFields.length === 0}
+                  onClick={() => handleDownloadBrief('md')}
+                  title="Download Markdown brief (.md)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                >
+                  <Download className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
+                  <span>.md</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={briefFields.length === 0}
+                  onClick={() => handleDownloadBrief('txt')}
+                  title="Download plain text brief (.txt)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-md border border-umber/25 bg-cream hover:bg-parchment disabled:opacity-50 text-charcoal text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-plum/60"
+                >
+                  <FileText className="w-3.5 h-3.5 text-umber" aria-hidden="true" />
+                  <span>.txt</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 sm:p-7">
+              {briefFields.length === 0 ? (
+                <div className="py-8 px-4 text-center border border-dashed border-umber/30 rounded-lg space-y-2">
+                  <p className="text-sm font-medium text-plum">
+                    No project brief fields available yet.
+                  </p>
+                  <p className="text-xs text-charcoal/70">
+                    Run a new analysis or restore a previous snapshot from Version history.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-umber/15">
+                  {briefFields.map((field) => {
+                    const isConfirmedUnedited =
+                      field.is_confirmed &&
+                      !field.edited_by_user &&
+                      !field.answered_by_question_id;
+                    const isEmptyOrUnresolved =
+                      !field.is_confirmed &&
+                      !field.edited_by_user &&
+                      !field.answered_by_question_id;
+
+                    return (
+                      <div
+                        key={field.key}
+                        className={`py-4 pl-3 -ml-3 sm:pl-3.5 sm:-ml-3.5 border-l-2 grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3 items-start sm:items-center ${
+                          isEmptyOrUnresolved
+                            ? 'border-dashed border-umber/35'
+                            : 'border-plum/65'
+                        }`}
                       >
-                        {field.label}
-                      </label>
+                        <label
+                          htmlFor={`brief-${field.key}`}
+                          className="sm:col-span-4 text-xs font-semibold text-charcoal"
+                        >
+                          {field.label}
+                        </label>
 
-                      <div className="sm:col-span-5">
-                        <input
-                          id={`brief-${field.key}`}
-                          type="text"
-                          value={field.value}
-                          onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                          placeholder="To be confirmed — type client's answer"
-                          className={`w-full px-3 py-2 min-h-[38px] text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
-                            isEmptyOrUnresolved
-                              ? 'draft-hatch border-dashed border-umber/35 text-umber italic'
-                              : 'bg-parchment/35 border-umber/25 text-charcoal'
-                          }`}
-                        />
-                        {field.client_hint &&
-                          !field.edited_by_user &&
-                          !field.answered_by_question_id && (
-                            <p className="mt-1 text-[11px] text-umber/85 italic">
-                              {field.client_hint}
-                            </p>
-                          )}
-                      </div>
+                        <div className="sm:col-span-5">
+                          <input
+                            id={`brief-${field.key}`}
+                            type="text"
+                            value={field.value}
+                            onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                            placeholder="To be confirmed — type client's answer"
+                            className={`w-full px-3 py-2 min-h-[38px] text-sm rounded border focus:outline-none focus:border-plum transition-colors ${
+                              isEmptyOrUnresolved
+                                ? 'draft-hatch border-dashed border-umber/35 text-umber italic'
+                                : 'bg-parchment/35 border-umber/25 text-charcoal'
+                            }`}
+                          />
+                          {field.client_hint &&
+                            !field.edited_by_user &&
+                            !field.answered_by_question_id && (
+                              <p className="mt-1 text-[11px] text-umber/85 italic">
+                                {field.client_hint}
+                              </p>
+                            )}
+                        </div>
 
-                      <div className="sm:col-span-3 sm:text-right text-[11px]">
-                        {field.edited_by_user ? (
-                          <span className="inline-block px-2 py-0.5 rounded bg-muted-rose/50 text-umber font-medium">
-                            Edited by you
-                          </span>
-                        ) : field.answered_by_question_id ? (
-                          <span className="inline-block px-2 py-0.5 rounded bg-plum text-cream font-medium">
-                            Via {field.answered_by_question_id}
-                          </span>
-                        ) : isConfirmedUnedited ? (
-                          <span className="inline-flex items-center gap-1 text-plum font-medium">
-                            From client{' '}
-                            <span className="font-mono">
-                              {field.source_finding_ids.join(', ')}
+                        <div className="sm:col-span-3 sm:text-right text-[11px]">
+                          {field.edited_by_user ? (
+                            <span className="inline-block px-2 py-0.5 rounded bg-muted-rose/50 text-umber font-medium">
+                              Edited by you
                             </span>
-                          </span>
-                        ) : (
-                          <span className="text-charcoal/65">
-                            {field.asked_in_question_ids.length > 0
-                              ? `Asked in ${field.asked_in_question_ids.join(', ')}`
-                              : 'To be confirmed'}
-                          </span>
-                        )}
+                          ) : field.answered_by_question_id ? (
+                            <span className="inline-block px-2 py-0.5 rounded bg-plum text-cream font-medium">
+                              Via {field.answered_by_question_id}
+                            </span>
+                          ) : isConfirmedUnedited ? (
+                            <span className="inline-flex items-center gap-1 text-plum font-medium">
+                              From client{' '}
+                              <span className="font-mono">
+                                {field.source_finding_ids.join(', ')}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-charcoal/65">
+                              {field.asked_in_question_ids.length > 0
+                                ? `Asked in ${field.asked_in_question_ids.join(', ')}`
+                                : 'To be confirmed'}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
 
-            <p className="mt-5 pt-4 border-t border-umber/15 text-xs text-charcoal/70 leading-relaxed">
-              <strong>Source integrity:</strong> Manual edits are labeled &ldquo;Edited
-              by you&rdquo; and confirmed answers show their question ID. Clicking{' '}
-              <strong>Download PDF</strong> also re-verifies every quote and clarification
-              answer on the server before generating the file.
-            </p>
-
-            <div className="mt-5 p-4 rounded-lg bg-parchment/70 border border-umber/20">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-plum">
-                <span>Decision category completeness</span>
-                <span className="font-mono">
-                  {liveResolvedCount} of {analysis.completeness.total_count} categories
-                  settled
-                </span>
-              </div>
-              <div className="mt-2 h-2 rounded-full bg-umber/15 overflow-hidden">
-                <div
-                  className="h-full bg-plum transition-all"
-                  style={{
-                    width: `${Math.round(
-                      (liveResolvedCount /
-                        Math.max(1, analysis.completeness.total_count)) *
-                        100
-                    )}%`,
-                  }}
-                />
-              </div>
-              <p className="mt-2 flex items-start gap-1.5 text-[11px] text-charcoal/75">
-                <Info className="w-3.5 h-3.5 text-umber shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{analysis.completeness.explanation}</span>
+              <p className="mt-5 pt-4 border-t border-umber/15 text-xs text-charcoal/70 leading-relaxed">
+                <strong>Source integrity:</strong> Manual edits are labeled &ldquo;Edited
+                by you&rdquo; and confirmed answers show their question ID. Clicking{' '}
+                <strong>Download PDF</strong> also re-verifies every quote and clarification
+                answer on the server before generating the file.
               </p>
-            </div>
-          </div>
-        </section>
 
-        {/* RIGHT COLUMN: Deliverables Checklist, Version History & Client Questions */}
-        <aside className="lg:col-span-5 space-y-6">
+              <div className="mt-5 p-4 rounded-lg bg-parchment/70 border border-umber/20">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-plum">
+                  <span>Decision category completeness</span>
+                  <span className="font-mono">
+                    {liveResolvedCount} of {analysis.completeness.total_count} categories
+                    settled
+                  </span>
+                </div>
+                <div className="mt-2 h-2 rounded-full bg-umber/15 overflow-hidden">
+                  <div
+                    className="h-full bg-plum transition-all"
+                    style={{
+                      width: `${Math.round(
+                        (liveResolvedCount /
+                          Math.max(1, analysis.completeness.total_count)) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <p className="mt-2 flex items-start gap-1.5 text-[11px] text-charcoal/75">
+                  <Info className="w-3.5 h-3.5 text-umber shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{analysis.completeness.explanation}</span>
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <VersionHistoryPanel
+            versions={versions}
+            onSaveVersion={onSaveVersion}
+            onRestoreVersion={onRestoreVersion}
+          />
+        </div>
+
+        {/* RIGHT COLUMN: Deliverables Checklist & Client Questions Summary */}
+        <aside className="lg:col-span-5 space-y-6 min-w-0">
           <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-umber/15">
               <div>
@@ -741,12 +749,6 @@ export default function CopyPage({
             )}
           </div>
 
-          <VersionHistoryPanel
-            versions={versions}
-            onSaveVersion={onSaveVersion}
-            onRestoreVersion={onRestoreVersion}
-          />
-
           <div className="bg-cream border border-umber/25 rounded-xl p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-umber/15">
               <div>
@@ -788,7 +790,7 @@ export default function CopyPage({
                     <li key={q.id} className="flex items-start gap-2">
                       <span className="font-mono text-umber shrink-0">{q.id}</span>
                       <span
-                        className={`flex-1 leading-relaxed ${
+                        className={`flex-1 leading-relaxed break-words ${
                           isConfirmed ? 'line-through text-charcoal/50' : 'text-charcoal'
                         }`}
                       >

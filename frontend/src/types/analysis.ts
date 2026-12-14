@@ -178,12 +178,304 @@ export interface AnalyzeResponse {
 
 export type AppStep = 'paste' | 'review' | 'copy';
 
+export type ScopeChangeType =
+  | 'added'
+  | 'changed'
+  | 'conflict'
+  | 'potential_removal'
+  | 'needs_review';
+
+export type AcceptedScopeChangeType = Exclude<ScopeChangeType, 'needs_review'>;
+
+export type ScopeBaselineSource =
+  | 'confirmed_finding'
+  | 'clarification_confirmed'
+  | 'brief_edit'
+  | 'deliverable';
+
+export interface ScopeBaselineItem {
+  id: string;
+  title: string;
+  category: DecisionCategory;
+  category_label: string;
+  source: ScopeBaselineSource;
+  quote?: string | null;
+}
+
+export interface ScopeCompareRequestPayload {
+  baseline_items: ScopeBaselineItem[];
+  new_message: string;
+}
+
+export interface ScopeEvidenceSpan {
+  quote: string;
+  start: number;
+  end: number;
+  verified: boolean;
+}
+
+export interface DetectedScopeChange {
+  id: string;
+  change_type: ScopeChangeType;
+  title: string;
+  description: string;
+  category: DecisionCategory;
+  category_label: string;
+  evidence: ScopeEvidenceSpan;
+  related_baseline_id: string | null;
+  related_baseline_title: string | null;
+  reason: string;
+  needs_human_review: boolean;
+  can_accept_as_confirmed: boolean;
+}
+
+export interface ScopeUnchangedMatch {
+  quote: string;
+  related_baseline_id: string;
+  related_baseline_title: string;
+  note: string;
+}
+
+export interface ScopeCompareResponsePayload {
+  new_message: string;
+  normalized_message: string;
+  baseline_count: number;
+  changes: DetectedScopeChange[];
+  unchanged_matches: ScopeUnchangedMatch[];
+  summary: string;
+  warnings: string[];
+}
+
+export type ScopeReviewStatus =
+  | 'pending'
+  | 'accepted'
+  | 'rejected'
+  | 'kept_for_clarification';
+
+export interface AcceptedScopeChangeRecord {
+  recordId: string;
+  change: DetectedScopeChange;
+  sourceMessage: string;
+  acceptedAt: string;
+  reviewStatus: 'accepted';
+}
+
+export interface ScopeChangeSessionState {
+  newMessage: string;
+  result: ScopeCompareResponsePayload | null;
+  reviewDecisions: Record<string, ScopeReviewStatus>;
+  supersededBaselineIds: string[];
+  acceptedChanges?: AcceptedScopeChangeRecord[];
+  lastComparedAt: string | null;
+}
+
+// --- Scope Impact Analysis & Client Approval Contracts ---
+
+export type EffortUnit = 'hours' | 'working_days';
+
+export type ApprovalStatus =
+  | 'draft'
+  | 'awaiting_client_approval'
+  | 'approved'
+  | 'rejected'
+  | 'revision_requested';
+
+export type ImpactValueSource =
+  | 'user_entered'
+  | 'system_calculated'
+  | 'not_provided';
+
+export interface ScopeImpactAssessment {
+  projectName: string;
+  currency: string;
+  originalBudgetInput: string;
+  additionalCostInput: string;
+  effortUnit: EffortUnit;
+  originalEffortInput: string;
+  additionalEffortInput: string;
+  originalDeadlineInput: string;
+  revisedDeadlineInput: string;
+  resourcesOrDependencies: string;
+  notesAndAssumptions: string;
+  updatedAt: string | null;
+}
+
+export interface ImpactValidationErrors {
+  originalBudgetInput?: string;
+  additionalCostInput?: string;
+  originalEffortInput?: string;
+  additionalEffortInput?: string;
+  revisedDeadlineInput?: string;
+  approvalDate?: string;
+}
+
+export interface ImpactMetricDisplay {
+  label: string;
+  value: number | null;
+  formattedValue: string;
+  source: ImpactValueSource;
+  sourceLabel: string;
+}
+
+export interface ImpactCalculationResult {
+  isValid: boolean;
+  errors: ImpactValidationErrors;
+  currency: string;
+  effortUnit: EffortUnit;
+  originalBudget: ImpactMetricDisplay;
+  additionalCost: ImpactMetricDisplay;
+  revisedBudget: ImpactMetricDisplay;
+  originalEffort: ImpactMetricDisplay;
+  additionalEffort: ImpactMetricDisplay;
+  revisedEffort: ImpactMetricDisplay;
+  originalDeadline: {
+    value: string;
+    source: ImpactValueSource;
+    sourceLabel: string;
+  };
+  revisedDeadline: {
+    value: string;
+    source: ImpactValueSource;
+    sourceLabel: string;
+  };
+}
+
+export interface ApprovalState {
+  status: ApprovalStatus;
+  approvalDate: string;
+  approvalNotes: string;
+  lastUpdatedAt: string | null;
+}
+
+export interface ApprovalHistoryEntry {
+  id: string;
+  timestamp: string;
+  fromStatus: ApprovalStatus;
+  toStatus: ApprovalStatus;
+  changeRequestVersionId: string | null;
+  changeRequestVersionLabel: string | null;
+  approvalDate: string | null;
+  notes: string | null;
+  recordedBy: 'freelancer_manual';
+}
+
+export interface ApprovalTransitionResult {
+  ok: boolean;
+  error?: string;
+  nextApprovalState?: ApprovalState;
+  historyEntry?: ApprovalHistoryEntry;
+}
+
+export interface ChangeRequestDocument {
+  projectName: string;
+  createdAt: string;
+  originalApprovedScope: ScopeBaselineItem[];
+  newlyAcceptedChanges: DetectedScopeChange[];
+  newlyAcceptedChangeRecords: AcceptedScopeChangeRecord[];
+  originalDeliverables: DeliverableItem[];
+  revisedDeliverables: DeliverableItem[];
+  impact: ImpactCalculationResult;
+  resourcesOrDependencies: string;
+  notesAndAssumptions: string;
+  itemsRequiringClarification: string[];
+  approvalStatus: ApprovalStatus;
+  approvalDate: string | null;
+  approvalNotes: string | null;
+  isClientApproved: boolean;
+  approvalNotice: string;
+}
+
+export interface ChangeRequestRevision {
+  id: string;
+  versionNumber: number;
+  label: string;
+  createdAt: string;
+  revisionNote: string;
+  document: ChangeRequestDocument;
+  assessmentSnapshot: ScopeImpactAssessment;
+}
+
+export interface ChangeRequestExportPayload {
+  project_name: string;
+  version_label: string;
+  created_at: string;
+  original_scope: string[];
+  accepted_changes: {
+    id: string;
+    change_type: AcceptedScopeChangeType;
+    title: string;
+    category_label: string;
+    source_message: string;
+    evidence_quote: string;
+    evidence_start: number;
+    evidence_end: number;
+    review_status: 'accepted';
+    related_baseline_id: string | null;
+    related_baseline_title: string | null;
+    reason: string;
+  }[];
+  original_deliverables: string[];
+  revised_deliverables: string[];
+  currency: string;
+  original_budget_amount: number | null;
+  additional_cost_amount: number | null;
+  original_effort_amount: number | null;
+  additional_effort_amount: number | null;
+  original_budget: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  additional_cost: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  revised_budget: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  original_effort: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  additional_effort: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  revised_effort: {
+    label: string;
+    formatted_value: string;
+    source: ImpactValueSource;
+    source_label: string;
+  };
+  original_deadline: string;
+  revised_deadline: string;
+  resources_or_dependencies: string;
+  notes_and_assumptions: string;
+  items_requiring_clarification: string[];
+  approval_status: ApprovalStatus;
+  approval_date: string | null;
+  approval_notes: string | null;
+  approval_notice: string;
+}
+
 export interface VersionFieldDiff {
   label: string;
   before: string;
   after: string;
 }
 
+// Restorable brief snapshot: deliberately kept separate from append-only
+// `changeRequestVersions` and `approvalHistory`.
 export interface BriefVersionSnapshot {
   id: string;
   versionNumber: number;
@@ -201,19 +493,26 @@ export interface BriefVersionSnapshot {
   questions: ClarificationQuestion[];
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
+  scopeSession?: ScopeChangeSessionState | null;
+  impactAssessment?: ScopeImpactAssessment | null;
 }
 
 export interface SavedDraft {
   projectId: string;
   savedAt: string;
   step: AppStep;
-  reviewTab: 'findings' | 'questions' | 'brief';
+  reviewTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
   requestText: string;
   analysis: AnalyzeResponse;
   questions: ClarificationQuestion[];
   briefFields: BriefField[];
   deliverables: DeliverableItem[];
   versions: BriefVersionSnapshot[];
+  scopeSession?: ScopeChangeSessionState | null;
+  impactAssessment?: ScopeImpactAssessment | null;
+  approvalState?: ApprovalState | null;
+  changeRequestVersions?: ChangeRequestRevision[];
+  approvalHistory?: ApprovalHistoryEntry[];
 }
 
 export interface ActiveWorkspaceSnapshot {
@@ -221,7 +520,7 @@ export interface ActiveWorkspaceSnapshot {
   projectId: string;
   savedAt: string;
   view: 'home' | 'workspace';
-  activeTab: 'findings' | 'questions' | 'brief';
+  activeTab: 'findings' | 'questions' | 'brief' | 'scope' | 'impact';
   requestText: string;
   analysis: AnalyzeResponse | null;
   unclearFindings: Finding[];
@@ -232,4 +531,9 @@ export interface ActiveWorkspaceSnapshot {
   deliverables: DeliverableItem[];
   versions: BriefVersionSnapshot[];
   hasUnsavedChanges: boolean;
+  scopeSession?: ScopeChangeSessionState | null;
+  impactAssessment?: ScopeImpactAssessment | null;
+  approvalState?: ApprovalState | null;
+  changeRequestVersions?: ChangeRequestRevision[];
+  approvalHistory?: ApprovalHistoryEntry[];
 }

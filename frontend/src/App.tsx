@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import PublicNavbar from './components/PublicNavbar';
+import ScopeChangesPanel from './components/ScopeChangesPanel';
+import ScopeImpactPanel from './components/ScopeImpactPanel';
 import WorkspaceHeader, {
   type AutosaveStatus,
   type WorkspaceTab,
@@ -12,17 +14,26 @@ import ReviewPage from './pages/ReviewPage';
 import {
   analyzeRequestStream,
   ApiError,
+  compareScopeChanges,
+  downloadChangeRequestPdf,
   evaluateClarificationOnServer,
 } from './services/api';
 import type {
   ActiveWorkspaceSnapshot,
   AnalyzeResponse,
+  ApprovalHistoryEntry,
+  ApprovalState,
+  ApprovalStatus,
   BriefField,
   BriefVersionSnapshot,
+  ChangeRequestRevision,
   ClarificationQuestion,
   DeliverableItem,
+  DetectedScopeChange,
   Finding,
   SavedDraft,
+  ScopeChangeSessionState,
+  ScopeImpactAssessment,
 } from './types/analysis';
 import {
   applyQuestionAnswer,
@@ -34,6 +45,27 @@ import {
   syncUnresolvedSummaryInBrief,
   type AnswerEvaluation,
 } from './utils/clarification';
+import {
+  appendAcceptedScopeChangeRecord,
+  applyAcceptedScopeChange,
+  buildScopeBaseline,
+  createEmptyScopeSession,
+  validateScopeMessage,
+} from './utils/scopeChanges';
+import {
+  appendApprovalHistory,
+  appendChangeRequestRevision,
+  APPROVAL_STATUS_LABELS,
+  buildChangeRequestDocument,
+  buildChangeRequestExportPayload,
+  calculateImpactTotals,
+  createEmptyImpactAssessment,
+  createInitialApprovalState,
+  extractConfirmedBriefHints,
+  getAcceptedScopeChangeRecords,
+  hasChangeRequestDivergedFromRevision,
+  transitionApprovalStatus,
+} from './utils/scopeImpact';
 import {
   clearActiveWorkspace,
   createProjectId,
@@ -95,6 +127,31 @@ export default function App() {
   const [versions, setVersions] = useState<BriefVersionSnapshot[]>(
     () => initialActive?.versions ?? []
   );
+
+  const [scopeSession, setScopeSession] = useState<ScopeChangeSessionState>(
+    () => initialActive?.scopeSession ?? createEmptyScopeSession()
+  );
+  const [isComparingScope, setIsComparingScope] = useState<boolean>(false);
+  const [scopeErrorMessage, setScopeErrorMessage] = useState<string | null>(null);
+  const [scopeActionNotice, setScopeActionNotice] = useState<string | null>(null);
+
+  const [impactAssessment, setImpactAssessment] = useState<ScopeImpactAssessment>(
+    () => initialActive?.impactAssessment ?? createEmptyImpactAssessment()
+  );
+  const [approvalState, setApprovalState] = useState<ApprovalState>(
+    () => initialActive?.approvalState ?? createInitialApprovalState()
+  );
+  const [changeRequestVersions, setChangeRequestVersions] = useState<
+    ChangeRequestRevision[]
+  >(() => initialActive?.changeRequestVersions ?? []);
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryEntry[]>(
+    () => initialActive?.approvalHistory ?? []
+  );
+  const [isExportingChangeRequestPdf, setIsExportingChangeRequestPdf] =
+    useState<boolean>(false);
+  const [impactExportError, setImpactExportError] = useState<string | null>(null);
+  const [impactActionNotice, setImpactActionNotice] = useState<string | null>(null);
+  const [impactApprovalError, setImpactApprovalError] = useState<string | null>(null);
 
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(
     () => initialActive?.hasUnsavedChanges ?? false
@@ -164,6 +221,11 @@ export default function App() {
         deliverables,
         versions,
         hasUnsavedChanges,
+        scopeSession,
+        impactAssessment,
+        approvalState,
+        changeRequestVersions,
+        approvalHistory,
       };
       const res = saveActiveWorkspace(snapshot);
       if (res.ok) {
@@ -190,6 +252,11 @@ export default function App() {
     deliverables,
     versions,
     hasUnsavedChanges,
+    scopeSession,
+    impactAssessment,
+    approvalState,
+    changeRequestVersions,
+    approvalHistory,
   ]);
 
   const liveCompleteness = useMemo(() => {
@@ -204,6 +271,87 @@ export default function App() {
     );
   }, [analysis, unclearFindings, missingFindings, questions]);
 
+  const scopeBaseline = useMemo(() => {
+    if (!analysis) return [];
+    return buildScopeBaseline({
+      analysis,
+      questions,
+      briefFields,
+      deliverables,
+      supersededBaselineIds: scopeSession.supersededBaselineIds,
+    });
+  }, [
+    analysis,
+    questions,
+    briefFields,
+    deliverables,
+    scopeSession.supersededBaselineIds,
+  ]);
+
+  const acceptedScopeRecords = useMemo(
+    () => getAcceptedScopeChangeRecords(scopeSession),
+    [scopeSession]
+  );
+
+  const acceptedScopeChanges = useMemo(
+    () => acceptedScopeRecords.map((r) => r.change),
+    [acceptedScopeRecords]
+  );
+
+  const latestChangeRequestRevision =
+    changeRequestVersions.length > 0
+      ? changeRequestVersions[changeRequestVersions.length - 1]
+      : null;
+
+  const hasUnsavedRevisionChanges = useMemo(
+    () =>
+      hasChangeRequestDivergedFromRevision({
+        latestRevision: latestChangeRequestRevision,
+        acceptedRecords: acceptedScopeRecords,
+        assessment: impactAssessment,
+      }),
+    [latestChangeRequestRevision, acceptedScopeRecords, impactAssessment]
+  );
+
+  const latestApprovedEvent = useMemo(
+    () => [...approvalHistory].reverse().find((e) => e.toStatus === 'approved') ?? null,
+    [approvalHistory]
+  );
+
+  const briefHints = useMemo(
+    () => extractConfirmedBriefHints(briefFields),
+    [briefFields]
+  );
+
+  const changeRequestDoc = useMemo(() => {
+    if (!analysis) return null;
+    const stableCreatedAt =
+      impactAssessment.updatedAt ??
+      scopeSession.lastComparedAt ??
+      initialActive?.savedAt ??
+      new Date().toISOString();
+
+    return buildChangeRequestDocument({
+      analysis,
+      questions,
+      deliverables,
+      scopeSession,
+      assessment: impactAssessment,
+      approvalState,
+      hasUnsavedRevisionChanges,
+      createdAt: stableCreatedAt,
+    });
+  }, [
+    analysis,
+    questions,
+    deliverables,
+    scopeSession,
+    impactAssessment,
+    approvalState,
+    hasUnsavedRevisionChanges,
+    initialActive?.savedAt,
+  ]);
+
   const commitVersionSnapshot = (
     targetProjectId: string,
     baseVersions: BriefVersionSnapshot[],
@@ -214,7 +362,9 @@ export default function App() {
     snapQuestions: ClarificationQuestion[],
     snapBriefFields: BriefField[],
     snapDeliverables: DeliverableItem[],
-    reqText: string
+    reqText: string,
+    snapScopeSession: ScopeChangeSessionState | null = scopeSession,
+    snapImpactAssessment: ScopeImpactAssessment | null = impactAssessment
   ): BriefVersionSnapshot[] => {
     const comp = computeLiveCompleteness(
       snapAnalysis,
@@ -234,6 +384,8 @@ export default function App() {
       questions: snapQuestions,
       briefFields: snapBriefFields,
       deliverables: snapDeliverables,
+      scopeSession: snapScopeSession,
+      impactAssessment: snapImpactAssessment,
     });
     if (created) {
       setVersions(nextVersions);
@@ -244,6 +396,8 @@ export default function App() {
 
   const applyNewAnalysis = (result: AnalyzeResponse) => {
     const newProjectId = createProjectId();
+    const freshScope = createEmptyScopeSession();
+    const freshImpact = createEmptyImpactAssessment();
     setProjectId(newProjectId);
     setAnalysis(result);
     setUnclearFindings(result.unclear);
@@ -253,6 +407,16 @@ export default function App() {
     setClarifyNotice(null);
     setBriefFields(result.brief_fields);
     setDeliverables(result.deliverables);
+    setScopeSession(freshScope);
+    setScopeErrorMessage(null);
+    setScopeActionNotice(null);
+    setImpactAssessment(freshImpact);
+    setApprovalState(createInitialApprovalState());
+    setChangeRequestVersions([]);
+    setApprovalHistory([]);
+    setImpactExportError(null);
+    setImpactActionNotice(null);
+    setImpactApprovalError(null);
     setHasUnsavedChanges(false);
     setActiveTab('findings');
     setView('workspace');
@@ -267,7 +431,9 @@ export default function App() {
       result.questions,
       result.brief_fields,
       result.deliverables,
-      result.original_request
+      result.original_request,
+      freshScope,
+      freshImpact
     );
   };
 
@@ -423,7 +589,9 @@ export default function App() {
         synced.questions,
         synced.briefFields,
         synced.deliverables,
-        analysis.original_request
+        analysis.original_request,
+        scopeSession,
+        impactAssessment
       );
     }
   };
@@ -463,7 +631,9 @@ export default function App() {
       synced.questions,
       synced.briefFields,
       synced.deliverables,
-      analysis.original_request
+      analysis.original_request,
+      scopeSession,
+      impactAssessment
     );
   };
 
@@ -508,6 +678,358 @@ export default function App() {
     setHasUnsavedChanges(true);
   };
 
+  const handleCompareScope = async () => {
+    if (!analysis || isComparingScope) return;
+    const validationErr = validateScopeMessage(scopeSession.newMessage);
+    if (validationErr) {
+      setScopeErrorMessage(validationErr);
+      return;
+    }
+    if (scopeBaseline.length === 0) {
+      setScopeErrorMessage(
+        'No confirmed baseline scope is available to compare against. Confirm at least one requirement or decision first.'
+      );
+      return;
+    }
+
+    setIsComparingScope(true);
+    setScopeErrorMessage(null);
+    setScopeActionNotice(null);
+
+    try {
+      const response = await compareScopeChanges({
+        baseline_items: scopeBaseline,
+        new_message: scopeSession.newMessage,
+      });
+
+      const initialDecisions: Record<string, 'pending'> = {};
+      for (const c of response.changes) {
+        initialDecisions[c.id] = 'pending';
+      }
+
+      setScopeSession((prev) => ({
+        ...prev,
+        result: response,
+        reviewDecisions: initialDecisions,
+        // Preserve previously accepted changes & superseded baseline IDs across consecutive comparisons
+        acceptedChanges: prev.acceptedChanges ?? [],
+        supersededBaselineIds: prev.supersededBaselineIds,
+        lastComparedAt: new Date().toISOString(),
+      }));
+      setHasUnsavedChanges(true);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setScopeErrorMessage(err.message);
+      } else {
+        setScopeErrorMessage('Could not compare scope changes. Please try again.');
+      }
+    } finally {
+      setIsComparingScope(false);
+    }
+  };
+
+  const handleAcceptScopeChange = (change: DetectedScopeChange) => {
+    if (!analysis || !change.can_accept_as_confirmed) return;
+    if (scopeSession.reviewDecisions[change.id] === 'accepted') return;
+
+    const updated = applyAcceptedScopeChange({
+      change,
+      briefFields,
+      deliverables,
+    });
+
+    const sourceMessage =
+      scopeSession.result?.new_message ?? scopeSession.newMessage;
+    const nextAcceptedRecords = appendAcceptedScopeChangeRecord(
+      scopeSession.acceptedChanges ?? [],
+      change,
+      sourceMessage
+    );
+
+    const nextSuperseded =
+      change.related_baseline_id &&
+      (change.change_type === 'changed' ||
+        change.change_type === 'conflict' ||
+        change.change_type === 'potential_removal') &&
+      !scopeSession.supersededBaselineIds.includes(change.related_baseline_id)
+        ? [...scopeSession.supersededBaselineIds, change.related_baseline_id]
+        : scopeSession.supersededBaselineIds;
+
+    const nextScopeSession: ScopeChangeSessionState = {
+      ...scopeSession,
+      reviewDecisions: {
+        ...scopeSession.reviewDecisions,
+        [change.id]: 'accepted',
+      },
+      supersededBaselineIds: nextSuperseded,
+      acceptedChanges: nextAcceptedRecords,
+    };
+
+    // Approval integrity: if the prior Change Request was Approved or Awaiting Client Approval,
+    // accepting a new scope change automatically requires a new revision & approval cycle.
+    let nextApprovalState = approvalState;
+    let nextApprovalHistory = approvalHistory;
+    let approvalResetNotice = '';
+
+    if (
+      approvalState.status === 'approved' ||
+      approvalState.status === 'awaiting_client_approval'
+    ) {
+      const transition = transitionApprovalStatus({
+        currentState: approvalState,
+        nextStatus: 'revision_requested',
+        acceptedChangesCount: nextAcceptedRecords.length,
+        approvalDate: '',
+        approvalNotes: `Scope updated with newly accepted change ${change.id} ("${change.title}") — new revision and client re-approval required.`,
+        activeRevision: latestChangeRequestRevision,
+        existingHistory: approvalHistory,
+      });
+
+      if (transition.ok && transition.nextApprovalState && transition.historyEntry) {
+        nextApprovalState = transition.nextApprovalState;
+        nextApprovalHistory = appendApprovalHistory(
+          approvalHistory,
+          transition.historyEntry
+        );
+        setApprovalState(nextApprovalState);
+        setApprovalHistory(nextApprovalHistory);
+        approvalResetNotice =
+          ' Prior approval preserved in history; current status moved to Revision Requested for re-approval.';
+      }
+    }
+
+    setBriefFields(updated.briefFields);
+    setDeliverables(updated.deliverables);
+    setScopeSession(nextScopeSession);
+    setHasUnsavedChanges(true);
+    setScopeActionNotice(
+      `Accepted ${change.id} ("${change.title}") into Brief & Deliverables and recorded a new version snapshot.${approvalResetNotice}`
+    );
+
+    commitVersionSnapshot(
+      projectId,
+      versions,
+      `Accepted scope change ${change.id}: ${change.title}`,
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions,
+      updated.briefFields,
+      updated.deliverables,
+      analysis.original_request,
+      nextScopeSession,
+      impactAssessment
+    );
+  };
+
+  const handleRejectScopeChange = (change: DetectedScopeChange) => {
+    setScopeSession((prev) => ({
+      ...prev,
+      reviewDecisions: {
+        ...prev.reviewDecisions,
+        [change.id]: 'rejected',
+      },
+    }));
+    setHasUnsavedChanges(true);
+    setScopeActionNotice(
+      `Rejected ${change.id} ("${change.title}"). Your confirmed brief and checklist were not modified.`
+    );
+  };
+
+  const handleKeepScopeChangeForClarification = (change: DetectedScopeChange) => {
+    setScopeSession((prev) => ({
+      ...prev,
+      reviewDecisions: {
+        ...prev.reviewDecisions,
+        [change.id]: 'kept_for_clarification',
+      },
+    }));
+    setHasUnsavedChanges(true);
+    setScopeActionNotice(
+      `Kept ${change.id} ("${change.title}") as unresolved for client clarification.`
+    );
+  };
+
+  const handleUpdateImpactAssessment = (next: ScopeImpactAssessment) => {
+    setImpactAssessment(next);
+    setImpactExportError(null);
+    setHasUnsavedChanges(true);
+  };
+
+  const handleSaveChangeRequestRevision = (revisionNote: string) => {
+    if (!analysis || !changeRequestDoc) return;
+    const calc = calculateImpactTotals(impactAssessment);
+    if (!calc.isValid) {
+      setImpactExportError(
+        'Fix invalid impact estimate inputs before saving a Change Request revision.'
+      );
+      return;
+    }
+
+    // Approval integrity: if saving a new revision while status is Approved or Awaiting Client Approval
+    // (and content diverged), transition to Revision Requested so the new revision is never marked Approved.
+    let effectiveApprovalState = approvalState;
+    let effectiveHistory = approvalHistory;
+    if (
+      (approvalState.status === 'approved' ||
+        approvalState.status === 'awaiting_client_approval') &&
+      hasUnsavedRevisionChanges
+    ) {
+      const transition = transitionApprovalStatus({
+        currentState: approvalState,
+        nextStatus: 'revision_requested',
+        acceptedChangesCount: acceptedScopeChanges.length,
+        approvalDate: '',
+        approvalNotes: `Saved new Change Request revision with updated scope or estimates — re-approval required.`,
+        activeRevision: latestChangeRequestRevision,
+        existingHistory: approvalHistory,
+      });
+      if (transition.ok && transition.nextApprovalState && transition.historyEntry) {
+        effectiveApprovalState = transition.nextApprovalState;
+        effectiveHistory = appendApprovalHistory(
+          approvalHistory,
+          transition.historyEntry
+        );
+        setApprovalState(effectiveApprovalState);
+        setApprovalHistory(effectiveHistory);
+      }
+    }
+
+    const docForRevision = buildChangeRequestDocument({
+      analysis,
+      questions,
+      deliverables,
+      scopeSession,
+      assessment: impactAssessment,
+      approvalState: effectiveApprovalState,
+      hasUnsavedRevisionChanges: false,
+    });
+
+    const { revisions: nextRevisions, created } = appendChangeRequestRevision({
+      existing: changeRequestVersions,
+      document: docForRevision,
+      assessment: impactAssessment,
+      revisionNote,
+    });
+
+    setChangeRequestVersions(nextRevisions);
+    setHasUnsavedChanges(true);
+    setImpactExportError(null);
+    setImpactApprovalError(null);
+    setImpactActionNotice(
+      `Saved Change Request revision ${created.label} (append-only).`
+    );
+
+    commitVersionSnapshot(
+      projectId,
+      versions,
+      `Saved Change Request revision ${created.label}`,
+      analysis,
+      unclearFindings,
+      missingFindings,
+      questions,
+      briefFields,
+      deliverables,
+      analysis.original_request,
+      scopeSession,
+      impactAssessment
+    );
+  };
+
+  const handleExportChangeRequestPdf = async () => {
+    if (!changeRequestDoc || isExportingChangeRequestPdf) return;
+    if (!changeRequestDoc.impact.isValid) {
+      setImpactExportError(
+        'Fix invalid impact estimate inputs before exporting the Change Request PDF.'
+      );
+      return;
+    }
+    if (changeRequestDoc.newlyAcceptedChangeRecords.length === 0) {
+      setImpactExportError(
+        'Accept at least one scope change before exporting a Change Request PDF.'
+      );
+      return;
+    }
+
+    setIsExportingChangeRequestPdf(true);
+    setImpactExportError(null);
+
+    try {
+      const latestRevLabel =
+        latestChangeRequestRevision && !hasUnsavedRevisionChanges
+          ? latestChangeRequestRevision.label
+          : 'Working Draft';
+      const payload = buildChangeRequestExportPayload(
+        changeRequestDoc,
+        latestRevLabel
+      );
+      const pdfBlob = await downloadChangeRequestPdf(payload);
+
+      const url = URL.createObjectURL(pdfBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'briefready-change-request.pdf';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setImpactActionNotice(
+        `Exported briefready-change-request.pdf (${APPROVAL_STATUS_LABELS[changeRequestDoc.approvalStatus]} — does not automatically mark client-approved).`
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setImpactExportError(err.message);
+      } else {
+        setImpactExportError(
+          'Failed to generate Change Request PDF. Please try again.'
+        );
+      }
+    } finally {
+      setIsExportingChangeRequestPdf(false);
+    }
+  };
+
+  const handleTransitionApproval = (
+    nextStatus: ApprovalStatus,
+    approvalDate: string,
+    approvalNotes: string
+  ) => {
+    const result = transitionApprovalStatus({
+      currentState: approvalState,
+      nextStatus,
+      acceptedChangesCount: acceptedScopeChanges.length,
+      approvalDate,
+      approvalNotes,
+      activeRevision: latestChangeRequestRevision,
+      hasUnsavedRevisionChanges,
+      existingHistory: approvalHistory,
+    });
+
+    if (!result.ok || !result.nextApprovalState || !result.historyEntry) {
+      setImpactApprovalError(
+        result.error ?? 'Could not update approval status.'
+      );
+      return;
+    }
+
+    const nextHistory = appendApprovalHistory(
+      approvalHistory,
+      result.historyEntry
+    );
+    setApprovalState(result.nextApprovalState);
+    setApprovalHistory(nextHistory);
+    setImpactApprovalError(null);
+    setHasUnsavedChanges(true);
+    setImpactActionNotice(
+      `Approval status manually updated to "${APPROVAL_STATUS_LABELS[nextStatus]}"${
+        result.historyEntry.changeRequestVersionLabel
+          ? ` for ${result.historyEntry.changeRequestVersionLabel}`
+          : ''
+      }.`
+    );
+  };
+
   const handleManualSaveVersion = (): BriefVersionSnapshot[] => {
     if (!analysis) return versions;
     return commitVersionSnapshot(
@@ -520,7 +1042,9 @@ export default function App() {
       questions,
       briefFields,
       deliverables,
-      analysis.original_request
+      analysis.original_request,
+      scopeSession,
+      impactAssessment
     );
   };
 
@@ -542,6 +1066,9 @@ export default function App() {
     const nextDeliverables = Array.isArray(snapshot.deliverables)
       ? snapshot.deliverables
       : [];
+    const nextScopeSession = snapshot.scopeSession ?? createEmptyScopeSession();
+    const nextImpactAssessment =
+      snapshot.impactAssessment ?? createEmptyImpactAssessment();
 
     setProjectId(snapshot.projectId || projectId);
     setRequestText(snapshot.requestText);
@@ -553,6 +1080,12 @@ export default function App() {
     setClarifyNotice(null);
     setBriefFields(nextBriefFields);
     setDeliverables(nextDeliverables);
+    setScopeSession(nextScopeSession);
+    setScopeErrorMessage(null);
+    setScopeActionNotice(null);
+    setImpactAssessment(nextImpactAssessment);
+    // Append-only `changeRequestVersions`, `approvalHistory`, and current `approvalState`
+    // are deliberately preserved when restoring an earlier brief snapshot.
     setHasUnsavedChanges(true);
 
     commitVersionSnapshot(
@@ -565,7 +1098,9 @@ export default function App() {
       nextQuestions,
       nextBriefFields,
       nextDeliverables,
-      snapshot.requestText
+      snapshot.requestText,
+      nextScopeSession,
+      nextImpactAssessment
     );
   };
 
@@ -588,6 +1123,11 @@ export default function App() {
       briefFields,
       deliverables,
       versions: latestVersions,
+      scopeSession,
+      impactAssessment,
+      approvalState,
+      changeRequestVersions,
+      approvalHistory,
     };
     const res = saveNamedDraft(draft);
     if (res.ok) {
@@ -618,6 +1158,20 @@ export default function App() {
     setBriefFields(Array.isArray(draft.briefFields) ? draft.briefFields : []);
     setDeliverables(Array.isArray(draft.deliverables) ? draft.deliverables : []);
     setVersions(Array.isArray(draft.versions) ? draft.versions : []);
+    setScopeSession(draft.scopeSession ?? createEmptyScopeSession());
+    setScopeErrorMessage(null);
+    setScopeActionNotice(null);
+    setImpactAssessment(draft.impactAssessment ?? createEmptyImpactAssessment());
+    setApprovalState(draft.approvalState ?? createInitialApprovalState());
+    setChangeRequestVersions(
+      Array.isArray(draft.changeRequestVersions) ? draft.changeRequestVersions : []
+    );
+    setApprovalHistory(
+      Array.isArray(draft.approvalHistory) ? draft.approvalHistory : []
+    );
+    setImpactExportError(null);
+    setImpactActionNotice(null);
+    setImpactApprovalError(null);
     setActiveTab(draft.reviewTab);
     setView('workspace');
     setHasUnsavedChanges(false);
@@ -642,6 +1196,16 @@ export default function App() {
     setBriefFields([]);
     setDeliverables([]);
     setVersions([]);
+    setScopeSession(createEmptyScopeSession());
+    setScopeErrorMessage(null);
+    setScopeActionNotice(null);
+    setImpactAssessment(createEmptyImpactAssessment());
+    setApprovalState(createInitialApprovalState());
+    setChangeRequestVersions([]);
+    setApprovalHistory([]);
+    setImpactExportError(null);
+    setImpactActionNotice(null);
+    setImpactApprovalError(null);
     clearActiveWorkspace();
     setRequestText('');
     setHasUnsavedChanges(false);
@@ -673,6 +1237,12 @@ export default function App() {
     (q) => getQuestionStatus(q) !== 'decision_confirmed'
   );
 
+  const pendingScopeChangeCount = scopeSession.result
+    ? scopeSession.result.changes.filter(
+        (c) => (scopeSession.reviewDecisions[c.id] ?? 'pending') === 'pending'
+      ).length
+    : 0;
+
   if (view === 'home') {
     return (
       <div className="min-h-screen bg-parchment text-charcoal flex flex-col">
@@ -701,6 +1271,8 @@ export default function App() {
         questionCount={questions.length}
         openQuestionCount={openQuestions.length}
         resolvedCategoryCount={liveCompleteness.resolvedCount}
+        pendingScopeChangeCount={pendingScopeChangeCount}
+        acceptedScopeChangeCount={acceptedScopeChanges.length}
         hasUnsavedChanges={hasUnsavedChanges}
         savedDraftAt={savedDraftAt}
         autosaveStatus={autosaveStatus}
@@ -741,7 +1313,7 @@ export default function App() {
         />
       )}
 
-      {analysis && activeTab !== 'brief' && (
+      {analysis && (activeTab === 'findings' || activeTab === 'questions') && (
         <ReviewPage
           analysis={analysis}
           unclearFindings={unclearFindings}
@@ -776,6 +1348,59 @@ export default function App() {
           onUpdateDeliverables={handleUpdateDeliverables}
           onSaveVersion={handleManualSaveVersion}
           onRestoreVersion={handleRestoreVersion}
+        />
+      )}
+
+      {analysis && activeTab === 'scope' && (
+        <ScopeChangesPanel
+          baselineItems={scopeBaseline}
+          scopeSession={scopeSession}
+          isComparing={isComparingScope}
+          errorMessage={scopeErrorMessage}
+          actionNotice={scopeActionNotice}
+          onChangeNewMessage={(val) => {
+            setScopeSession((prev) => ({ ...prev, newMessage: val }));
+            if (scopeErrorMessage) setScopeErrorMessage(null);
+          }}
+          onCompare={handleCompareScope}
+          onClearResults={() => {
+            setScopeSession((prev) => ({
+              ...createEmptyScopeSession(),
+              acceptedChanges: prev.acceptedChanges ?? [],
+              supersededBaselineIds: prev.supersededBaselineIds,
+            }));
+            setScopeErrorMessage(null);
+            setScopeActionNotice(null);
+          }}
+          onAcceptChange={handleAcceptScopeChange}
+          onRejectChange={handleRejectScopeChange}
+          onKeepForClarification={handleKeepScopeChangeForClarification}
+          onGoToBrief={() => setActiveTab('brief')}
+          onGoToQuestions={() => setActiveTab('questions')}
+          onGoToImpact={() => setActiveTab('impact')}
+        />
+      )}
+
+      {analysis && activeTab === 'impact' && changeRequestDoc && (
+        <ScopeImpactPanel
+          acceptedChanges={acceptedScopeChanges}
+          changeRequestDoc={changeRequestDoc}
+          assessment={impactAssessment}
+          briefHints={briefHints}
+          approvalState={approvalState}
+          approvalHistory={approvalHistory}
+          changeRequestVersions={changeRequestVersions}
+          hasUnsavedRevisionChanges={hasUnsavedRevisionChanges}
+          latestApprovedEvent={latestApprovedEvent}
+          isExportingPdf={isExportingChangeRequestPdf}
+          exportError={impactExportError}
+          actionNotice={impactActionNotice}
+          approvalError={impactApprovalError}
+          onUpdateAssessment={handleUpdateImpactAssessment}
+          onSaveRevision={handleSaveChangeRequestRevision}
+          onExportPdf={handleExportChangeRequestPdf}
+          onTransitionApproval={handleTransitionApproval}
+          onGoToScopeChanges={() => setActiveTab('scope')}
         />
       )}
 

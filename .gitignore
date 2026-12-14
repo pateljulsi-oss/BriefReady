@@ -1,25 +1,27 @@
-# Secrets & local environment
+# Environment & secrets
 .env
+.env.*
+!.env.example
 backend/.env
 frontend/.env
 frontend/.env.local
-frontend/.env.*.local
+*.pem
+*.key
 
 # Python
-backend/.venv/
-**/__pycache__/
-*.pyc
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
 .pytest_cache/
-backend/.pytest_cache/
 
-# Node / React / TypeScript build artifacts
-frontend/node_modules/
+# Node / Vite
+node_modules/
 frontend/dist/
-frontend/.vite/
-*.tsbuildinfo
-frontend/vite.config.js
-frontend/vite.config.d.ts
+*.local
 
-# OS & editor junk
+# OS / Editor
 .DS_Store
 Thumbs.db
+*.tsbuildinfo
